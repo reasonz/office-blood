@@ -3,6 +3,8 @@
 // Office installation and no dependencies beyond one small binary.
 namespace office_blood
 
+pub const VERSION: str = "0.1.5"
+
 pub enum AppError {
     PdfError {},
     UnknownFormat { format: str },
@@ -15,6 +17,11 @@ pub enum AppError {
 @derive(cli.Command)
 @cli.Command(name: "office-blood", about: "Read, create and inspect Office documents and extract PDF Markdown")
 pub enum Cmd {
+    @cli.Command(help: "List Word comments, parent IDs and resolution state as JSON")
+    Comments {
+        @cli.Command(positional: true, help: "DOCX document")
+        file: str,
+    },
     /// Read a document and print its content
     @cli.Command(help: "Read a .docx/.xlsx/.pptx or PDF (Markdown or text)")
     Read {
@@ -928,8 +935,14 @@ fn run_validate(file: str, schema: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     try {
-        let cmd = cli.parse<Cmd>(std.os.args())?
+        let argv = std.os.args()
+        if argv.len() == 1 && (argv[0] == "--version" || argv[0] == "-V") {
+            std.sys.Stdio.write_out("office-blood ${VERSION}\n")?
+            return 0
+        }
+        let cmd = cli.parse<Cmd>(argv)?
         match cmd {
+            Cmd.Comments { file } => { std.sys.Stdio.write_out(comments(file)?)?; 0 },
             Cmd.Read { file, format, out } => run_read(file, format, out)?,
             Cmd.Create { format, out, input } => run_create(format, out, input)?,
             Cmd.Info { file } => run_info(file)?,

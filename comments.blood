@@ -1,0 +1,77 @@
+namespace office_blood
+
+@derive(std.Json)
+struct CommentRow {
+    id: str
+    author: str
+    text: str
+    paragraph: str
+    parent_id: Option<str> = .None
+    resolved: bool = false
+}
+
+pub fn comments(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, xml.Error, AppError } {
+    if ext_of(file) != "docx" { fail .UnknownKind { path: file.clone() } }
+    let a = zip.Archive.from_bytes(std.sys.Fs.read(file)?)?
+    let opts = zip.Options.default()
+    if a.find("word/document.xml") is .None { fail .UnknownKind { path: file.clone() } }
+    if a.find("word/comments.xml") is .None { return "[]\n" }
+    let rows: Vec<CommentRow> = []
+    let ids: Map<str,str> = Map.new()
+    let parents: Map<str,str> = Map.new()
+    let states: Map<str,bool> = Map.new()
+    for path in ["word/comments.xml","word/commentsExtended.xml"] {
+        if a.find(path) is .None { continue }
+        let data = a.bytes(path,opts)?
+        let s = xml.Scanner.new()
+        s.push(data.view_of())
+        s.finish()
+        let active = false
+        let in_text = false
+        let first = true
+        loop {
+            match s.next()? {
+                .Token { token } => {
+                    let b = s.buffer()
+                    if token.kind is .StartTag | .EmptyTag {
+                        if token.named(b,"commentEx") {
+                            let key = attr_str(token.attr(b,"paraId"),b)
+                            if token.attr(b,"paraIdParent") is .Some(parent) { parents.insert(key.clone(),parent.value(b)) }
+                            let value = attr_str(token.attr(b,"done"),b)
+                            states.insert(key,value == "1" || value == "true" || value == "on")
+                        } else if token.named(b,"comment") {
+                            rows.push(CommentRow { id: attr_str(token.attr(b,"id"),b), author: attr_str(token.attr(b,"author"),b), text: "", paragraph: "" })
+                            active = token.kind is .StartTag
+                            first = true
+                        } else if active {
+                            let i = rows.len()-1
+                            if token.named(b,"p") {
+                                if !first { rows[i].text.push("\n") }
+                                first = false
+                                rows[i].paragraph = attr_str(token.attr(b,"paraId"),b)
+                            } else if token.named(b,"t") { in_text = token.kind is .StartTag }
+                            else if token.named(b,"tab") { rows[i].text.push("\t") }
+                            else if token.named(b,"br") { rows[i].text.push("\n") }
+                        }
+                    } else if token.kind is .EndTag {
+                        if token.named(b,"t") { in_text = false }
+                        if token.named(b,"comment") { active = false }
+                    } else if token.kind is .Text && active && in_text {
+                        let i = rows.len()-1
+                        rows[i].text.push(xml.decode(token.content(b)))
+                    }
+                },
+                .NeedMore | .Eof => break,
+            }
+        }
+    }
+    for row in rows {
+        if !row.paragraph.is_empty() { ids.insert(row.paragraph.clone(),row.id.clone()) }
+    }
+    for i in 0..rows.len() {
+        let key = rows[i].paragraph.clone()
+        if parents.lookup(key) is .Some(parent) { rows[i].parent_id = ids.lookup(parent) }
+        rows[i].resolved = states.lookup(key) ?? false
+    }
+    let out = std.json.encode<Vec<CommentRow>>(rows); out.push("\n"); out
+}

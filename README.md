@@ -8,20 +8,20 @@ This is an independent project. It uses [OfficeCLI](https://github.com/iOfficeAI
 
 ## Size, performance and fidelity
 
-**The 0.1.6 source build is 4.89 MB** on macOS arm64 including PDFBlood and native schema tables, compared with 34.03 MB for OfficeCLI 1.0.169 and 1.22 MB for [office-blood 0.1.3](bench/results/README.md). Timings cover Office workloads only. [0.1.4 baseline](bench/results/0.1.4.md)
+**The 0.1.5 source build is 4.90 MB** on macOS arm64 including PDFBlood and native schema tables, compared with 34.03 MB for OfficeCLI 1.0.169 and 1.22 MB for [office-blood 0.1.3](bench/results/README.md). Timings cover Office workloads only. [0.1.4 baseline](bench/results/0.1.4.md)
 
 ### Command latency
 
 Median elapsed time on an Apple M4 running macOS 27.2.1. Each tool ran once on a fresh copy, then 20 times on the same path. Only the latter 20 runs count toward the median. Each call starts a CLI process. OfficeCLI can reuse its resident process.
 
-| Workload | office-blood 0.1.6 | OfficeCLI 1.0.169 | Speedup |
+| Workload | office-blood 0.1.5 | OfficeCLI 1.0.169 | Speedup |
 | --- | ---: | ---: | ---: |
-| DOCX text · 5 paragraphs | 3.96 ms | 139.10 ms | 35.2× |
-| DOCX text · 5,001 paragraphs | 10.68 ms | 163.64 ms | 15.3× |
-| XLSX values · 20,010 cells | 15.40 ms | 154.87 ms | 10.1× |
-| PPTX text · 100 slides | 4.27 ms | 142.73 ms | 33.4× |
-| DOCX to HTML · 5 paragraphs | 4.23 ms | 146.28 ms | 34.6× |
-| Replace first paragraph and save · 5 paragraphs | 11.11 ms | 481.74 ms | 43.3× |
+| DOCX text · 5 paragraphs | 3.98 ms | 131.82 ms | 33.1× |
+| DOCX text · 5,001 paragraphs | 10.09 ms | 158.14 ms | 15.7× |
+| XLSX values · 20,010 cells | 14.26 ms | 147.29 ms | 10.3× |
+| PPTX text · 100 slides | 4.06 ms | 134.14 ms | 33.0× |
+| DOCX to HTML · 5 paragraphs | 4.06 ms | 136.14 ms | 33.5× |
+| Replace first paragraph and save · 5 paragraphs | 10.93 ms | 462.13 ms | 42.3× |
 
 Both tools read the same files. Output conventions differ. The HTML row measures generation only, excluding browser rendering. The edit row includes saving the file. [First-run timings, P95, raw samples and reproduction steps](bench/results/main.md)
 
@@ -43,17 +43,13 @@ These archived screenshots show version 0.1.3. The same [presentation](bench/int
 
 ## Install
 
-**Build main for PDF support and the latest preview improvements. The 0.1.3 archive predates these features.**
+| Platform | 0.1.5 |
+| --- | --- |
+| macOS · Apple Silicon | [macOS ARM64](https://github.com/reasonz/office-blood/releases/download/v0.1.5/office-blood-0.1.5-macos-arm64.tar.gz) |
+| Linux · x86-64 | [Linux x64](https://github.com/reasonz/office-blood/releases/download/v0.1.5/office-blood-0.1.5-linux-x64.tar.gz) |
+| Windows · x86-64 | [Windows x64](https://github.com/reasonz/office-blood/releases/download/v0.1.5/office-blood-0.1.5-windows-x64.zip) |
 
-The [0.1.3 release](https://github.com/reasonz/office-blood/releases/tag/v0.1.3) includes a macOS arm64 build for Apple Silicon. Download the archive and its checksum file into the same directory, then run the following commands.
-
-~~~sh
-shasum -a 256 -c SHA256SUMS
-tar -xzf office-blood-0.1.3-macos-arm64.tar.gz
-./office-blood-0.1.3-macos-arm64/office-blood --help
-~~~
-
-The executable is ad hoc signed and has not been notarized by Apple. Other platforms have not been verified for this release.
+Download the archive for your platform, verify it against [SHA256SUMS.txt](https://github.com/reasonz/office-blood/releases/download/v0.1.5/SHA256SUMS.txt) and extract it. From the extracted directory, run `./office-blood --version` or `.\office-blood.exe --version` in Windows PowerShell. The macOS build is not notarized by Apple.
 
 ## Build from source
 
@@ -116,7 +112,7 @@ UTF-8 XML is stored as JSON strings and binary data as Base64. Repacking can cha
 
 ### Batch editing, Word review and formula recalculation
 
-These examples use the 0.1.6 source build. Work on copies because edits change the input files.
+These examples use the 0.1.5 source build. Work on copies because edits change the input files.
 
 ~~~sh
 cp real.docx review.docx
@@ -131,14 +127,14 @@ cp formula.xlsx calculations.xlsx
 ~~~
 
 - `batch` accepts line scripts, `--input commands.json`, `--commands` or stdin. The OfficeCLI JSON subset includes Word `set/add/remove/move/swap`, Excel `set/remove` and slide title `set`. Use one-based `/p[1]` and `/slide[1]/title` or native zero-based `p[0]` and `slide[0].title`. Address cells with `/Sheet name/A1` or `A1` and a numeric `sheet`. Failed operations abort the batch before saving. The batch editor also supports paragraph bold, adding text shapes, updating text or bold and removing shapes. Shape indexes follow p:sp XML order. Other OfficeCLI commands and properties may be unsupported.
-- `track` controls tracking in Word. `set` edits directly. `revise` records text changes while retaining separate drawings and bookmarks. `accept` and `reject` take a paragraph path or `all` and apply to text revisions in the main document. Nested revisions, fields and mixed object/text runs remain limited. `comment` anchors a paragraph comment. Use the ID in `word/comments.xml` for `reply`, `resolve` and `reopen`.
+- `track` controls tracking in Word. `set` edits directly. `revise` records text changes while retaining separate drawings and bookmarks. `accept` and `reject` take a paragraph path or `all` and apply to text revisions in the main document. Nested revisions, fields and mixed object/text runs remain limited. `comment` anchors a paragraph comment. Use the ID from `office-blood comments FILE` for `reply`, `resolve` and `reopen`.
 - Word previews support inherited styles, Roman numbering, mixed multilevel labels such as `%1.%2` and selected restart rules.
 - `recalc` bypasses caches and updates supported ordinary formulas in dependency order, preserving formulas and unrelated parts. It covers arithmetic, cross-sheet references and selected functions. Detected cycles or evaluation failures abort the save. Shared A1 formulas support relative and absolute references. Statistical functions include SUMSQ, DEVSQ, VAR, VARP, STDEV and STDEVP. Array formulas, external workbooks and full Excel semantics are unsupported. Ordinary reads and edits still use existing caches. COUNTIF, SUMIF and AVERAGEIF accept explicit rectangular ranges with simple criteria. Wildcards are unsupported.
 - MCP exposes `batch_edit` (pass `commands` as a JSON array string), `revise_paragraph` and `comment_paragraph` (pass `file,target,author,text`), `recalculate_workbook` and `validate_schema` (pass `file`).
 
 ~~~sh
 ./office-blood edit review.docx accept 'p[1]'
-./office-blood raw review.docx word/comments.xml
+./office-blood comments review.docx
 # Replace 10 with the comment ID shown above.
 ./office-blood edit review.docx reply 10 Alice 'Checked'
 ./office-blood edit review.docx resolve 10
@@ -157,6 +153,8 @@ Both tools accepted 3 controls and rejected 12 single-fault files in the [target
 ./office-blood validate review.docx --schema
 python3 bench/review.py ./office-blood --schema
 ~~~
+
+`comments` and MCP `list_comments` return IDs, authors, text, paragraph identifiers, parent IDs and resolution status. Documents without comments return an empty array.
 
 ### PDF → Markdown
 

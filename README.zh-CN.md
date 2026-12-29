@@ -8,20 +8,20 @@
 
 ## 体积、性能与输出效果
 
-**0.1.6 源码构建版为 4.89 MB**（macOS arm64，含 PDFBlood 和原生架构表），OfficeCLI 1.0.169 为 34.03 MB。此前的 [0.1.3](bench/results/README.md) 为 1.22 MB。以下测试仅涵盖 Office 命令。 [0.1.4 基线](bench/results/0.1.4.md)
+**0.1.5 源码构建版为 4.90 MB**（macOS arm64，含 PDFBlood 和原生架构表），OfficeCLI 1.0.169 为 34.03 MB。此前的 [0.1.3](bench/results/README.md) 为 1.22 MB。以下测试仅涵盖 Office 命令。 [0.1.4 基线](bench/results/0.1.4.md)
 
 ### 命令耗时
 
 测试环境为 Apple M4、macOS 27.2.1。每款工具先在独立副本上运行一次，再对同一路径运行 20 次。下表取后 20 次的中位数。每次调用均启动新的 CLI 进程，允许 OfficeCLI 复用常驻进程。
 
-| 测试任务 | office-blood 0.1.6 | OfficeCLI 1.0.169 | 加速倍数 |
+| 测试任务 | office-blood 0.1.5 | OfficeCLI 1.0.169 | 加速倍数 |
 | --- | ---: | ---: | ---: |
-| DOCX 文本 · 5 段 | 3.96 ms | 139.10 ms | 35.2× |
-| DOCX 文本 · 5,001 段 | 10.68 ms | 163.64 ms | 15.3× |
-| XLSX 取值 · 20,010 格 | 15.40 ms | 154.87 ms | 10.1× |
-| PPTX 文本 · 100 页 | 4.27 ms | 142.73 ms | 33.4× |
-| DOCX 转 HTML · 5 段 | 4.23 ms | 146.28 ms | 34.6× |
-| 替换首段并写盘 · 5 段 | 11.11 ms | 481.74 ms | 43.3× |
+| DOCX 文本 · 5 段 | 3.98 ms | 131.82 ms | 33.1× |
+| DOCX 文本 · 5,001 段 | 10.09 ms | 158.14 ms | 15.7× |
+| XLSX 取值 · 20,010 格 | 14.26 ms | 147.29 ms | 10.3× |
+| PPTX 文本 · 100 页 | 4.06 ms | 134.14 ms | 33.0× |
+| DOCX 转 HTML · 5 段 | 4.06 ms | 136.14 ms | 33.5× |
+| 替换首段并写盘 · 5 段 | 10.93 ms | 462.13 ms | 42.3× |
 
 双方使用相同的源文件，输出格式有所不同。HTML 一项仅计生成耗时，不含浏览器绘制。编辑耗时包含写盘。[首次耗时、P95、原始数据与复测方法](bench/results/main.md)
 
@@ -43,17 +43,13 @@
 
 ## 安装
 
-**PDF 功能和最新预览改进请从 main 构建。0.1.3 不包含这些功能。**
+| 平台 | 0.1.5 |
+| --- | --- |
+| macOS · Apple Silicon | [macOS ARM64](https://github.com/reasonz/office-blood/releases/download/v0.1.5/office-blood-0.1.5-macos-arm64.tar.gz) |
+| Linux · x86-64 | [Linux x64](https://github.com/reasonz/office-blood/releases/download/v0.1.5/office-blood-0.1.5-linux-x64.tar.gz) |
+| Windows · x86-64 | [Windows x64](https://github.com/reasonz/office-blood/releases/download/v0.1.5/office-blood-0.1.5-windows-x64.zip) |
 
-[0.1.3 发布页](https://github.com/reasonz/office-blood/releases/tag/v0.1.3) 提供适用于 Apple Silicon 的 macOS arm64 构建。将压缩包和校验文件下载到同一目录后执行以下命令。
-
-~~~sh
-shasum -a 256 -c SHA256SUMS
-tar -xzf office-blood-0.1.3-macos-arm64.tar.gz
-./office-blood-0.1.3-macos-arm64/office-blood --help
-~~~
-
-可执行文件采用临时签名（ad hoc），未经 Apple 公证。此版本未验证其他平台。
+下载对应平台的压缩包，与 [SHA256SUMS.txt](https://github.com/reasonz/office-blood/releases/download/v0.1.5/SHA256SUMS.txt) 核对 SHA-256 后解压。进入解压目录，运行 `./office-blood --version`，Windows PowerShell 用户运行 `.\office-blood.exe --version`。macOS 构建未经 Apple 公证。
 
 ## 从源码构建
 
@@ -116,7 +112,7 @@ UTF-8 XML 以 JSON 字符串存储，二进制数据以 Base64 存储。重新�
 
 ### 批量编辑、Word 审阅与公式重算
 
-以下命令使用 0.1.6 源码构建版。编辑会直接修改文件，请使用副本。
+以下命令使用 0.1.5 源码构建版。编辑会直接修改文件，请使用副本。
 
 ~~~sh
 cp real.docx review.docx
@@ -131,14 +127,14 @@ cp formula.xlsx calculations.xlsx
 ~~~
 
 - `batch` 保留逐行脚本，也接受 `--input commands.json`、`--commands` 或标准输入。支持部分 OfficeCLI JSON 命令，包含 Word 的 `set/add/remove/move/swap`、Excel 的 `set/remove`、幻灯片标题 `set`。`/p[1]`、`/slide[1]/title` 从 1 开始，原生 `p[0]`、`slide[0].title` 从 0 开始。单元格使用 `/工作表名/A1` 或 `A1` 加数字 `sheet`。一个命令失败即放弃此次批处理。支持段落加粗、PPT 文本形状新增、文字和加粗修改及删除。形状按 XML 中 p:sp 的顺序计数。尚未兼容所有 OfficeCLI 命令或属性。
-- `track` 设置 Word 交互编辑的修订开关。`set` 直接替换，`revise` 写入文本修订并保留分离的图片和书签。`accept` 和 `reject` 接受段落路径或 `all`，仅处理主文档文本修订。复杂嵌套修订、域和混合图文片段仍有限制。`comment` 创建段落批注，`reply`、`resolve`、`reopen` 使用 `word/comments.xml` 中的批注 ID。
+- `track` 设置 Word 交互编辑的修订开关。`set` 直接替换，`revise` 写入文本修订并保留分离的图片和书签。`accept` 和 `reject` 接受段落路径或 `all`，仅处理主文档文本修订。复杂嵌套修订、域和混合图文片段仍有限制。`comment` 创建段落批注，`reply`、`resolve`、`reopen` 使用 `office-blood comments FILE` 返回的批注 ID。
 - Word 预览支持继承样式、罗马编号、混合多级占位符（如 `%1.%2`）和部分编号重启规则。
 - `recalc` 忽略已有缓存并按依赖关系刷新受支持的普通公式，保留公式和无关部件。支持算术、跨表引用和部分函数。检测到循环或无法求值时不写盘。支持常规 A1 共享公式的相对与绝对引用，并增加 SUMSQ、DEVSQ、VAR、VARP、STDEV、STDEVP。数组公式、外部工作簿和完整 Excel 语义不在支持范围内。读取和普通编辑仍沿用原有缓存。COUNTIF、SUMIF、AVERAGEIF 支持显式矩形区域和简单条件，不支持通配符。
 - MCP 提供 `batch_edit`（`commands` 为 JSON 数组字符串）、`revise_paragraph`、`comment_paragraph`（均传 `file,target,author,text`）、`recalculate_workbook` 和 `validate_schema`（传 `file`）。
 
 ~~~sh
 ./office-blood edit review.docx accept 'p[1]'
-./office-blood raw review.docx word/comments.xml
+./office-blood comments review.docx
 # 将 10 替换为上方显示的批注 ID。
 ./office-blood edit review.docx reply 10 Alice 'Checked'
 ./office-blood edit review.docx resolve 10
@@ -157,6 +153,8 @@ cp real.pptx slides.pptx
 ./office-blood validate review.docx --schema
 python3 bench/review.py ./office-blood --schema
 ~~~
+
+`comments` 与 MCP `list_comments` 返回批注 ID、作者、文本、段落标识、父批注 ID 和解决状态。无批注时返回空数组。
 
 ### PDF → Markdown
 

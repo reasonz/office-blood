@@ -92,14 +92,15 @@ jobs:
           "./$out" read real.pptx | grep -q . && echo "pptx read ok"
           "./$out" info real.xlsx >/dev/null && echo "xlsx info ok"
 
+      - name: Package and verify version, PDF and native schema support
+        shell: bash
+        run: python3 tools/release/package.py "${{ matrix.platform }}" "office-blood${{ matrix.exe }}" packages
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: office-blood-${{ matrix.platform }}
           path: |
-            office-blood${{ matrix.exe }}
-            LICENSE
-            tools/openxml/LICENSE
-            vendor/pdfblood/LICENSE
-            vendor/pdfblood/THIRD_PARTY.md
+            packages/*.tar.gz
+            packages/*.zip
           if-no-files-found: error

@@ -94,6 +94,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ('batch_edit', dict(file=str(book),commands=json.dumps([
             dict(command='set',path='/公式/A1',props=dict(value=12))]))),
         ('recalculate_workbook', dict(file=str(book))),
+        ('list_comments', dict(file=str(doc))),
     ]
     if schema:
         calls.append(('validate_schema',dict(file=str(doc))))
@@ -123,6 +124,9 @@ with tempfile.TemporaryDirectory() as tmp:
     threads = xml(doc,ex)
     assert threads[0].get(ns15+'done') == '1'
     assert threads[0].get(ns15+'paraId') == threads[1].get(ns15+'paraIdParent')
+    listed = json.loads(run('comments',doc))
+    assert listed[0]['resolved'] and listed[1]['parent_id'] == comment_id
+    assert listed[1]['text'] == 'Reply text'
     run('edit',doc,'reopen',comment_id)
     assert xml(doc,ex)[0].get(ns15+'done') == '0'
     rejected = base/'rejected.docx'

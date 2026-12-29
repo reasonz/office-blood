@@ -116,6 +116,13 @@ fn add_op_for(file: str) -> str fails { AgentError } {
 
 /// One tools/call dispatch. All failures become AgentError.Bad with a message.
 pub fn dispatch(name: str, raw: str) -> mcp.Tool.Result needs { std.sys.Fs } fails { AgentError } {
+    if name == "list_comments" {
+        let arg = decode_arg<FileArg>(raw)?
+        let body = try { office_blood.comments(arg.file)? } catch {
+            _ => fail .Bad { message: "Cannot read Word comments. Expected a DOCX file." }
+        }
+        return mcp.Tool.Result.text(body)
+    }
     if name == "batch_edit" {
         let a = decode_arg<BatchArg>(raw)?
         let count = try { office_blood.json_batch(a.file,a.commands)? } catch {
@@ -275,6 +282,7 @@ pub fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     try {
         let catalog = mcp.Catalog.new(
             tools: [
+                mcp.Tool.new("list_comments","List DOCX comment IDs, authors, text, parent IDs and resolution status as JSON",mcp.Schema.parse(INFO_SCHEMA)?),
                 mcp.Tool.new("batch_edit","Apply JSON edits including accept, reject, reply, resolve, reopen and text shape edits. Use native paths or one-based /p[1].",mcp.Schema.parse(BATCH_SCHEMA)?),
                 mcp.Tool.new("revise_paragraph","Record a native DOCX tracked text replacement in a paragraph",mcp.Schema.parse(REVIEW_SCHEMA)?),
                 mcp.Tool.new("comment_paragraph","Anchor a native Word comment to a paragraph",mcp.Schema.parse(REVIEW_SCHEMA)?),
@@ -295,7 +303,7 @@ pub fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
                 mcp.Tool.new("validate_document", "Structural validation: container integrity, required parts, XML well-formedness, content-type coverage", mcp.Schema.parse(VALIDATE_SCHEMA)?),
             ],
         )?
-        let session = mcp.Session.new(mcp.Session.Config.new("office-blood", "0.1.6"), catalog)?
+        let session = mcp.Session.new(mcp.Session.Config.new("office-blood", office_blood.VERSION.clone()), catalog)?
         let runner = mcp.stdio.Runner.new()
         while runner.next(mut session)? is .Some(event) {
             match move event {
