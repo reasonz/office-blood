@@ -84,14 +84,30 @@ fn read_styles(data: [u8], epoch: bool) -> BookStyles fails { xml.Error } {
                     } else if token.named(b,"alignment") {
                         let h = office_blood.attr_str(token.attr(b,"horizontal"),b)
                         if h == "left" || h == "center" || h == "right" { css.push("text-align:${h};") }
-                        if office_blood.attr_str(token.attr(b,"wrapText"),b) == "1" { css.push("white-space:pre-wrap;") }
+                        let vertical = office_blood.attr_str(token.attr(b,"vertical"),b)
+                        if vertical == "top" || vertical == "bottom" { css.push("vertical-align:${vertical};") }
+                        if vertical == "center" { css.push("vertical-align:middle;") }
+                        let indent = office_blood.attr_num(token.attr(b,"indent"),b)
+                        if indent > 0 && indent <= 250 {
+                            let edge = if h == "right" { "right" } else { "left" }
+                            css.push("padding-${edge}:${indent * 3}ch;")
+                        }
+                        let wrap = office_blood.attr_str(token.attr(b,"wrapText"),b)
+                        if wrap == "1" || wrap == "true" { css.push("white-space:pre-wrap;") }
                     } else if token.named(b,"color") || token.named(b,"fgColor") || token.named(b,"bgColor") {
                         let v = safe_color(office_blood.attr_str(token.attr(b,"rgb"),b))
                         if !v.is_empty() {
                             if token.named(b,"color") { css.push("color:#${v};") }
                             else { css.push("background-color:#${v};") }
                         }
-                    } else if token.named(b,"i") && office_blood.attr_str(token.attr(b,"val"),b) != "0" { css.push("font-style:italic;") }
+                    } else if token.named(b,"i") || token.named(b,"b") || token.named(b,"strike") {
+                        let val = office_blood.attr_str(token.attr(b,"val"),b)
+                        if val != "0" && val != "false" {
+                            if token.named(b,"b") { css.push("font-weight:bold;") }
+                            if token.named(b,"i") { css.push("font-style:italic;") }
+                            if token.named(b,"strike") { css.push("text-decoration:line-through;") }
+                        }
+                    }
                     else if token.named(b,"u") { css.push("text-decoration:underline;") }
                     else if token.named(b,"sz") {
                         let size = office_blood.attr_num(token.attr(b,"val"),b)

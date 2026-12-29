@@ -12,6 +12,22 @@ fn tables() -> Map<str,str> {
 }
 
 fn valid(v: str, kind: str) -> bool {
+    if kind.starts_with("X") {
+        if v.len() % 2 != 0 { return false }
+        if kind.len() > 1 && v.len()/2 != (std.num.parse_u64(kind[1..]) ?? 0) { return false }
+        for c in v.chars() {
+            if !(c >= 48 && c <= 57 || c >= 65 && c <= 70 || c >= 97 && c <= 102) { return false }
+        }
+        return true
+    }
+    if kind == "Z" || kind == "Q" {
+        let start: u64 = if v.starts_with("+") || (kind == "Z" && v.starts_with("-")) { 1 } else { 0 }
+        if start == v.len() { return false }
+        for i in start..v.len() {
+            if v.byte(i) < 48 || v.byte(i) > 57 { return false }
+        }
+        return kind == "Z" || (try std.num.parse_u64(v[start..])).ok() is .Some(_)
+    }
     if kind.contains("~") {
         let pieces = kind.split("~")
         if !valid(v,pieces[0]) { return false }
@@ -165,7 +181,7 @@ fn scan(file: str, data: [u8], index: Map<str,str>, mut errors: Vec<str>) -> boo
                         while items.next(b) is .Some(a) {
                             let p = std.text.from_utf8_slice(a.prefix(b))?
                             let key = if p.is_empty() { "" } else { ns.lookup(p) ?? "?" }
-                            attrs.insert("${key}:${std.text.from_utf8_slice(a.local(b))?}",a.value(b))
+                            attrs.insert("${key}:${std.text.from_utf8_slice(a.local(b))?}",xml.decode(a.value(b)))
                         }
                         attributes(rules,attrs,loc,mut errors)
                     }
@@ -223,4 +239,15 @@ test "schema resolves namespace aliases and checks attribute values" {
     assert scan("word/document.xml",std.bytes.of_str(bad),index,mut errors)?
     assert errors.len() == 1
     assert !valid("256","B") && !valid("no","T")
+}
+
+test "binary and integer attribute facets" {
+    assert valid("FF00abcd","X4")
+    assert !valid("ABCD","X4")
+    assert !valid("FE0Z","X2")
+    assert !valid("abc","X")
+    assert valid("-18446744073709551616","Z")
+    assert !valid("1.5","Z")
+    assert valid("18446744073709551615","Q")
+    assert !valid("18446744073709551616","Q")
 }

@@ -17,7 +17,7 @@ Start the server with `office-blood mcp` over stdio. MCP returns content directl
 
 PDF is read-only. Use format `text` for plain text. Check page information for missing text layers. Report scans or protected files that cannot be extracted. No OCR or password parameter is available. Check tables and reading order against the original.
 
-## Editing and verification (source 0.1.5)
+## Editing and verification (source 0.1.6)
 
 - Work on a copy. Use `revise_paragraph` or `comment_paragraph` with `{"file":"/data/review.docx","target":"p[0]","author":"Alice","text":"Review text"}`. Use a plain paragraph for revisions. Direct `set_element` edits bypass tracking. The Word tracking flag can be set with `office-blood edit review.docx track on`.
 - Use `batch_edit` with `file` and `commands`, a JSON array encoded as a string. Use `[{"command":"set","path":"/p[1]","props":{"text":"First paragraph"}}]` for the first Word paragraph. OfficeCLI slash paths are one-based, native indexes zero-based. Use `/Sheet1/A1` for a named worksheet.

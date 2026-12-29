@@ -38,6 +38,8 @@ with TemporaryDirectory() as tmp:
     for f in [d,excel,p]:
         check('control-'+Path(f).suffix[1:],f)
     w='word/document.xml'
+    check('short-rsid',d,w,'00FC693F','00FC')
+    check('invalid-hex-rsid',d,w,'00FC693F','00FC693G')
     check('unknown-child',d,w,'</w:body>','<w:unknown/></w:body>')
     check('missing-style-value',d,w,'w:val="Heading1"','')
     check('duplicate-body',d,w,'</w:body>','</w:body><w:body/>')

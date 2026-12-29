@@ -103,6 +103,12 @@ for name,t in types.items():
         key=a['QName']
         kind=a.get('Type','').replace('Value','')
         check={'UInt32':'U','UInt16':'H','Byte':'B','Int32':'I','Int64':'L','Boolean':'T','OnOff':'O','Double':'D'}.get(kind,'-')
+        if kind == 'HexBinary':
+            widths={arg['Value'] for v in a.get('Validators',[]) if v['Name']=='StringValidator'
+                    for arg in v.get('Arguments',[]) if arg.get('Name')=='Length'}
+            check='X'+(next(iter(widths)) if len(widths)==1 else '')
+        if kind == 'Integer': check='Z'
+        if kind == 'UInt64': check='Q'
         if a.get('Type','').startswith('EnumValue<'):
             values=enums.get((ns,a['Type'].split('.')[-1].rstrip('>')),[])
             if values and all(v and not any(c in v for c in ' ,|\\\n"') for v in values):

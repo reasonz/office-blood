@@ -723,8 +723,9 @@ fn fe_func(s: str, pos: u64, rows: Vec<Vec<Cell>>, name: str) -> FOut {
             }
             if name == "COUNT" { return FOut { val: std.u64.to_f64(cnt), err: "", pos: fe_advance(s, q), vals: [], num_ok: true } }
             if name == "PRODUCT" { return FOut { val: prod, err: "", pos: fe_advance(s, q), vals: [], num_ok: true } }
-            if name == "POWER" || name == "INT" || name == "MOD" || name == "ROUND" {
-                let argc: u64 = if name == "INT" { 1 } else { 2 }
+            let rounding = name == "ROUND" || name == "ROUNDDOWN" || name == "ROUNDUP" || name == "TRUNC"
+            if name == "POWER" || name == "INT" || name == "MOD" || rounding || name == "QUOTIENT" || name == "SIGN" {
+                let argc: u64 = if name == "INT" || name == "SIGN" || (name == "TRUNC" && cnt == 1) { 1 } else { 2 }
                 if cnt != argc { return fe_error("#VALUE!", q + 1) }
                 let x = vals[0]
                 let y = vals.get_cloned(1) ?? 0.0
@@ -736,15 +737,28 @@ fn fe_func(s: str, pos: u64, rows: Vec<Vec<Cell>>, name: str) -> FOut {
                 } else if name == "MOD" {
                     if y == 0.0 { return fe_error("#DIV/0!", q + 1) }
                     value = x - y * std.f64.floor(x / y)
-                } else if name == "ROUND" {
+                } else if name == "SIGN" {
+                    value = if x < 0.0 { -1.0 } else if x > 0.0 { 1.0 } else { 0.0 }
+                } else if name == "QUOTIENT" {
+                    if y == 0.0 { return fe_error("#DIV/0!", q + 1) }
+                    value = std.f64.floor(std.f64.abs(x / y))
+                    if x / y < 0.0 { value = -value }
+                } else if rounding {
                     let digits = std.f64.floor(std.f64.abs(y))
                     let scale = std.f64.pow(10.0, digits)
-                    if y < 0.0 {
-                        value = if digits > 308.0 { 0.0 } else { std.f64.round(x / scale) * scale }
+                    let scaled = if y < 0.0 { std.f64.abs(x) / scale } else { std.f64.abs(x) * scale }
+                    if digits > 308.0 || std.f64.is_infinite(scaled) {
+                        if y < 0.0 && x != 0.0 && name == "ROUNDUP" { return fe_error("#NUM!", q + 1) }
+                        value = if y < 0.0 { 0.0 } else { x }
                     } else {
-                        value = if std.f64.is_infinite(x * scale) || digits > 308.0 { x } else { std.f64.round(x * scale) / scale }
+                        let whole = std.f64.floor(scaled)
+                        if name == "ROUND" { whole = std.f64.round(scaled) }
+                        if name == "ROUNDUP" && scaled > whole { whole = whole + 1.0 }
+                        value = if y < 0.0 { whole * scale } else { whole / scale }
+                        if x < 0.0 { value = -value }
                     }
                 }
+                if value != value || std.f64.is_infinite(value) { return fe_error("#NUM!", q + 1) }
                 if value == 0.0 { value = 0.0 }
                 return FOut { val: value, err: "", pos: q + 1, vals: [], num_ok: true }
             }
@@ -753,10 +767,12 @@ fn fe_func(s: str, pos: u64, rows: Vec<Vec<Cell>>, name: str) -> FOut {
                 return FOut { val: std.f64.abs(mn), err: "", pos: fe_advance(s, q), vals: [], num_ok: true }
             }
             if name == "SQRT" {
+                if mn < 0.0 { return fe_error("#NUM!", q + 1) }
                 if cnt == 0 { return FOut { val: 0.0, err: "#VALUE!", pos: fe_advance(s, q), vals: [], num_ok: false } }
                 return FOut { val: std.f64.sqrt(mn), err: "", pos: fe_advance(s, q), vals: [], num_ok: true }
             }
             if name == "LOG10" {
+                if mn <= 0.0 { return fe_error("#NUM!", q + 1) }
                 if cnt == 0 { return FOut { val: 0.0, err: "#VALUE!", pos: fe_advance(s, q), vals: [], num_ok: false } }
                 return FOut { val: std.f64.log10(mn), err: "", pos: fe_advance(s, q), vals: [], num_ok: true }
             }
@@ -883,7 +899,13 @@ struct MSpan {
     skip: bool,
 }
 
-fn merge_span(merges: Vec<str>, r: u64, c: u64) -> MSpan {
+// Index each rectangle once by its first row. Keep only intersecting
+// rectangles active without expanding tall or wide ranges into cells.
+@derive(Copy)
+struct MergeBox { top: u64, bottom: u64, left: u64, right: u64, previous: u64 }
+
+fn merge_index(merges: Vec<str>, mut starts: Map<u64,u64>) -> Vec<MergeBox> {
+    let boxes: Vec<MergeBox> = []
     for m in merges {
         if !m.contains(":") { continue }
         let colon = m.find(":") ?? 0
@@ -894,9 +916,18 @@ fn merge_span(merges: Vec<str>, r: u64, c: u64) -> MSpan {
         let c2i = ref_col(b)
         let r2 = ref_row(b)
         if c2i < c1 || r2 < r1 { continue }
-        if r >= r1 && r <= r2 && c >= c1 && c <= c2i {
-            if r == r1 && c == c1 {
-                return MSpan { rowspan: r2 - r1 + 1, colspan: c2i - c1 + 1, skip: false }
+        let previous = starts.lookup(r1) ?? 0
+        boxes.push(MergeBox { top: r1, bottom: r2, left: c1, right: c2i, previous: previous })
+        starts.insert(r1,boxes.len())
+    }
+    boxes
+}
+
+fn merge_span(active: Vec<MergeBox>, r: u64, c: u64) -> MSpan {
+    for box in active {
+        if c >= box.left && c <= box.right {
+            if r == box.top && c == box.left {
+                return MSpan { rowspan: box.bottom - r + 1, colspan: box.right - c + 1, skip: false }
             }
             return MSpan { rowspan: 0, colspan: 0, skip: true }
         }
@@ -961,12 +992,26 @@ fn styled_html(sheets: Vec<Sheet>, styles: BookStyles, rules_by_sheet: Vec<Vec<R
         out.push(office_blood.html_esc(sh.name))
         out.push("</h2>\n<table>\n")
         let ri: u64 = 0
+        let starts: Map<u64,u64> = Map.new()
+        let boxes = merge_index(sh.merges,mut starts)
+        let active: Vec<MergeBox> = []
         for row in sh.rows {
+            if !boxes.is_empty() {
+                let next: Vec<MergeBox> = []
+                for box in active { if box.bottom >= ri { next.push(box) } }
+                let cursor = starts.lookup(ri) ?? 0
+                while cursor > 0 {
+                    let box = boxes[cursor-1]
+                    next.push(box)
+                    cursor = box.previous
+                }
+                active = next
+            }
             out.push("<tr>")
             let first = ri == 0 && styles.xfs.is_empty()
             let ci: u64 = 0
             for c in row {
-                let ms = merge_span(sh.merges, ri, ci)
+                let ms = merge_span(active, ri, ci)
                 ci += 1
                 if ms.skip { continue }
                 let tag = if first { "th" } else { "td" }
@@ -1371,6 +1416,13 @@ test "two argument numeric formulas retain argument order and sign" {
     assert eval_formula("MOD(-7,3)", rows) == "2"
     assert eval_formula("MOD(7,-3)", rows) == "-2"
     assert eval_formula("MOD(1,0)", rows) == "#DIV/0!"
+    assert eval_formula("ROUNDUP(-12.31,1)", rows) == "-12.4"
+    assert eval_formula("ROUNDDOWN(123,-1)", rows) == "120"
+    assert eval_formula("TRUNC(-7.9)", rows) == "-7"
+    assert eval_formula("QUOTIENT(7,-2)", rows) == "-3"
+    assert eval_formula("SIGN(-7)", rows) == "-1"
+    assert eval_formula("SQRT(-1)", rows) == "#NUM!"
+    assert eval_formula("LOG10(0)", rows) == "#NUM!"
     assert eval_formula("INT(-2.3)", rows) == "-3"
     assert eval_formula("POWER(7,2)", rows) == "49"
     assert eval_formula("POWER(0,-1)", rows) == "#DIV/0!"

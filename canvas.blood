@@ -354,8 +354,26 @@ fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str
                     } else if token.named(b,"rPr") {
                         let sz = office_blood.attr_num(token.attr(b,"sz"),b)
                         if sz > 0 && sz <= 400000 { run_style.push("font-size:${percent(sz,w)*127.0}cqw;") }
-                        if office_blood.attr_str(token.attr(b,"b"),b) == "1" { run_style.push("font-weight:bold;") }
-                        if office_blood.attr_str(token.attr(b,"i"),b) == "1" { run_style.push("font-style:italic;") }
+                        let u = office_blood.attr_str(token.attr(b,"u"),b)
+                        let strike = office_blood.attr_str(token.attr(b,"strike"),b)
+                        let under = !u.is_empty() && u != "none"
+                        let crossed = strike == "sngStrike" || strike == "dblStrike"
+                        if under || crossed {
+                            run_style.push("text-decoration:")
+                            if under { run_style.push("underline ") }
+                            if crossed { run_style.push("line-through ") }
+                            if u == "dbl" || strike == "dblStrike" { run_style.push("double") }
+                            run_style.push(";")
+                        }
+                        let baseline = std.num.parse_i64(office_blood.attr_str(token.attr(b,"baseline"),b)) ?? 0
+                        if baseline != 0 && baseline >= -100000 && baseline <= 100000 { run_style.push("vertical-align:${baseline / 1000}%;") }
+                        let cap = office_blood.attr_str(token.attr(b,"cap"),b)
+                        if cap == "all" { run_style.push("text-transform:uppercase;") }
+                        if cap == "small" { run_style.push("font-variant:small-caps;") }
+                        let bold = office_blood.attr_str(token.attr(b,"b"),b)
+                        if bold == "1" || bold == "true" { run_style.push("font-weight:bold;") }
+                        let italic = office_blood.attr_str(token.attr(b,"i"),b)
+                        if italic == "1" || italic == "true" { run_style.push("font-style:italic;") }
                     } else if token.named(b,"pPr") {
                         let al = office_blood.attr_str(token.attr(b,"algn"),b)
                         if al == "ctr" { align = "text-align:center;" }

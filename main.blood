@@ -3,7 +3,7 @@
 // Office installation and no dependencies beyond one small binary.
 namespace office_blood
 
-pub const VERSION: str = "0.1.5"
+pub const VERSION: str = "0.1.6"
 
 pub enum AppError {
     PdfError {},

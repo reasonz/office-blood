@@ -237,6 +237,13 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                             if v == "superscript" { css.push("vertical-align:super;font-size:smaller;") }
                             if v == "subscript" { css.push("vertical-align:sub;font-size:smaller;") }
                         }
+                    } else if in_rpr && token.named(buf,"shd") {
+                        let fill = office_blood.attr_str(token.attr(buf,"fill"),buf)
+                        if rgb(fill) && office_blood.attr_str(token.attr(buf,"val"),buf) != "nil" { css.push("background-color:#${fill};") }
+                    } else if in_rpr && token.named(buf,"caps") && flag_on(token.attr(buf,"val"),buf) {
+                        css.push("text-transform:uppercase;")
+                    } else if in_rpr && token.named(buf,"smallCaps") && flag_on(token.attr(buf,"val"),buf) {
+                        css.push("font-variant:small-caps;")
                     } else if in_rpr && token.named(buf, "highlight") {
                         if token.attr(buf, "val") is .Some(at) {
                             let v = at.value(buf)
