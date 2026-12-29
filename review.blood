@@ -1,0 +1,137 @@
+namespace office_blood.edit
+
+// Only change direct paragraph content. Preserve paragraph attributes and pPr.
+fn bounds(p: str) -> Span fails { xml.Error, EditError } {
+    let scan = xml.Scanner.new()
+    scan.push(std.bytes.of_str(p))
+    scan.finish()
+    let start: u64 = 0
+    let end: u64 = 0
+    loop {
+        match scan.next()? {
+            .Token { token } => {
+                let b = scan.buffer()
+                if token.named(b,"p") {
+                    if token.kind is .StartTag && start == 0 { start = token.end }
+                    else if token.kind is .EndTag { end = token.start }
+                    else { fail .NotSupported { what: "nested or empty paragraph" } }
+                }
+                if token.named(b,"pPr") && token.kind is .EndTag | .EmptyTag { start = token.end }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    if end <= start || start == 0 { fail .NotSupported { what: "select a nonempty paragraph" } }
+    Span { start: start, end: end }
+}
+
+fn append_part(src: str, close: str, body: str) -> str fails { EditError } {
+    let .Some(pos) = (try src.find_from(close,0)).ok() else { fail .NotSupported { what: close.clone() } }
+    office_blood.splice_at(src,pos,pos,body)
+}
+
+fn comment_part(mut a: zip.Archive, author: str, text: str, first: u64) -> u64 fails { EditError, zip.Error, std.Malformed } {
+    let opts = zip.Options.default()
+    let file = "word/comments.xml"
+    let comments: str = "<w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"></w:comments>"
+    if a.find(file) is .Some(_) { comments = std.text.from_utf8(a.bytes(file,opts)?)? }
+    link_review(mut a,"comments")?
+    let next = scan_max_id(comments,"w:id=\"") + 1
+    let id = if next > first { next } else { first }
+    let note = "<w:comment w:id=\"${id}\" w:author=\"${author}\"><w:p><w:r><w:t xml:space=\"preserve\">${text}</w:t></w:r></w:p></w:comment>"
+    a.put(file,std.bytes.of_str(append_part(comments,"</w:comments>",note)?),.Deflated)?
+    id
+}
+
+pub fn review(mut a: zip.Archive, src: str, op: str, args: Vec<str>) fails { xml.Error, EditError, zip.Error, std.Malformed } {
+    if op == "track" {
+        if args.len() != 1 || (args[0] != "on" && args[0] != "off") { fail .NotSupported { what: "track on|off" } }
+        set_tracking(mut a,args[0] == "on")?
+        return
+    }
+    if args.len() < 3 || args[1].is_empty() { fail .NotSupported { what: "expected PATH AUTHOR TEXT" } }
+    let author = office_blood.xml_esc_attr(args[1])
+    let text = office_blood.xml_esc_text(office_blood.join_args(args[2..]," "))
+    let sp = docx_span_for(src,args[0])?
+    let p = src[sp.start..sp.end]
+    let inner = bounds(p)?
+    let old = p[inner.start..inner.end].clone()
+    let n = scan_max_id(src,"w:id=\"") + 1
+    let change: str = ""
+    if op == "comment" {
+        let id = comment_part(mut a,author,text,n)?
+        change = "<w:commentRangeStart w:id=\"${id}\"/>${old}<w:commentRangeEnd w:id=\"${id}\"/><w:r><w:commentReference w:id=\"${id}\"/></w:r>"
+    } else {
+        for tag in ["<w:ins","<w:del","<w:drawing","<w:object","<w:pict","<w:fld","<w:comment","<w:hyperlink","<w:bookmark"] {
+            if old.contains(tag) { fail .NotSupported { what: "revision requires plain text runs without existing annotations" } }
+        }
+        let deleted = old.replace("<w:t>","<w:delText>").replace("<w:t ","<w:delText ").replace("</w:t>","</w:delText>")
+        change = "<w:del w:id=\"${n}\" w:author=\"${author}\">${deleted}</w:del><w:ins w:id=\"${n+1}\" w:author=\"${author}\"><w:r><w:t xml:space=\"preserve\">${text}</w:t></w:r></w:ins>"
+    }
+    let updated = office_blood.splice_at(src,sp.start+inner.start,sp.start+inner.end,change)
+    a.put("word/document.xml",std.bytes.of_str(updated),.Deflated)?
+}
+
+fn link_review(mut a: zip.Archive, kind: str) fails { EditError, zip.Error, std.Malformed } {
+    let opts = zip.Options.default()
+    let rp = "word/_rels/document.xml.rels"
+    let cp = "[Content_Types].xml"
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/${kind}"
+    let rels: str = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>"
+    if a.find(rp) is .Some(_) { rels = std.text.from_utf8(a.bytes(rp,opts)?)? }
+    if !rels.contains(rel) {
+        let rid = scan_max_id(rels,"Id=\"rId") + 1
+        let r = "<Relationship Id=\"rId${rid}\" Type=\"${rel}\" Target=\"${kind}.xml\"/>"
+        a.put(rp,std.bytes.of_str(append_part(rels,"</Relationships>",r)?),.Deflated)?
+    } else if !rels.contains("${kind}.xml") { fail .NotSupported { what: "nonstandard review part target" } }
+    let ct = std.text.from_utf8(a.bytes(cp,opts)?)?
+    if !ct.contains("/word/${kind}.xml") {
+        let entry = "<Override PartName=\"/word/${kind}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.${kind}+xml\"/>"
+        a.put(cp,std.bytes.of_str(append_part(ct,"</Types>",entry)?),.Deflated)?
+    }
+}
+
+// CT_Settings has ordered children. Insert after the last defined predecessor.
+fn set_tracking(mut a: zip.Archive, enabled: bool) fails { xml.Error, EditError, zip.Error, std.Malformed } {
+    let file = "word/settings.xml"
+    let src: str = "<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"></w:settings>"
+    if a.find(file) is .Some(_) { src = std.text.from_utf8(a.bytes(file,zip.Options.default())?)? }
+    link_review(mut a,"settings")?
+    let scan = xml.Scanner.new()
+    scan.push(std.bytes.of_str(src))
+    scan.finish()
+    let start: u64 = 0
+    let end: u64 = 0
+    let depth: u64 = 0
+    let found = false
+    loop {
+        match scan.next()? {
+            .Token { token } => {
+                let b = scan.buffer()
+                if token.kind is .EndTag && depth > 0 { depth -= 1 }
+                if depth == 0 && token.named(b,"settings") && token.kind is .StartTag { start = token.end; end = start }
+                if depth == 1 {
+                    if token.named(b,"trackRevisions") {
+                        if token.kind is .StartTag | .EmptyTag { start = token.start; found = true }
+                        end = token.end
+                    } else if !found && token.kind is .EndTag | .EmptyTag {
+                        for key in ["writeProtection","view","zoom","removePersonalInformation","removeDateAndTime","doNotDisplayPageBoundaries","displayBackgroundShape","printPostScriptOverText","printFractionalCharacterWidth","printFormsData","embedTrueTypeFonts","embedSystemFonts","saveSubsetFonts","saveFormsData","mirrorMargins","alignBordersAndEdges","bordersDoNotSurroundHeader","bordersDoNotSurroundFooter","gutterAtTop","hideSpellingErrors","hideGrammaticalErrors","activeWritingStyle","proofState","formsDesign","attachedTemplate","linkStyles","stylePaneFormatFilter","stylePaneSortMethod","documentType","mailMerge","revisionView"] {
+                            if token.named(b,key) { start = token.end; end = start }
+                        }
+                    }
+                }
+                if token.kind is .StartTag { depth += 1 }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    if start == 0 { fail .NotSupported { what: "invalid settings part" } }
+    let tag = if enabled { "<w:trackRevisions/>" } else { "" }
+    a.put(file,std.bytes.of_str(office_blood.splice_at(src,start,end,tag)),.Deflated)?
+}
+
+test "review bounds preserve paragraph properties" {
+    let p = "<w:p><w:pPr><w:jc/></w:pPr><w:r><w:t>A</w:t></w:r></w:p>"
+    let span = bounds(p)?
+    assert p[span.start..span.end] == "<w:r><w:t>A</w:t></w:r>"
+}

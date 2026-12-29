@@ -1,0 +1,94 @@
+namespace office_blood
+
+@derive(std.Json)
+struct Props {
+    text: Option<str> = .None
+    value: Option<std.json.Value> = .None
+    author: Option<str> = .None
+}
+
+@derive(std.Json)
+struct Action {
+    command: str
+    path: str = ""
+    path2: str = ""
+    after: str = ""
+    parent: str = ""
+    type: str = ""
+    sheet: Option<u64> = .None
+    props: Props = Props {}
+}
+
+fn target_path(path: str) -> str fails { AppError } {
+    if !path.starts_with("/") { return path.clone() }
+    let p = path[1..].clone()
+    if p.starts_with("p[") || p.starts_with("slide[") {
+        let i = office_blood.edit.path_index(p) ?? 0
+        if i == 0 { fail .BadSelector { sel: path.clone() } }
+        if p == "p[${i}]" { return "p[${i-1}]" }
+        if p == "slide[${i}]/title" { return "slide[${i-1}].title" }
+    }
+    fail .BadSelector { sel: path.clone() }
+}
+
+fn json_ops(script: str) -> Vec<ScriptOp> fails { AppError, std.json.Bad } {
+    check_fields(script)?
+    let rows = std.json.decode<Vec<Action>>(script)?
+    let ops: Vec<ScriptOp> = []
+    for item in rows {
+        if item.props.text is .Some(_) && item.props.value is .Some(_) { fail .BadSelector { sel: "choose text or value" } }
+        let args: Vec<str> = []
+        let op = item.command.clone()
+        if op == "add" || op == "track" {
+            if (item.parent != "/" && !item.parent.is_empty()) || (!item.type.is_empty() && item.type != "paragraph" && item.type != "p") {
+                fail .BadSelector { sel: item.parent.clone() }
+            }
+        } else {
+            if item.path.is_empty() { fail .MissingArgs { op: op.clone() } }
+            if item.path.starts_with("/") && item.path.split("/").len() == 3 && !item.path.starts_with("/slide[") {
+                args.push(item.path.clone())
+            } else { args.push(target_path(item.path)?) }
+        }
+        if op == "move" { args.push(target_path(item.after)?) }
+        else if op == "swap" { args.push(target_path(item.path2)?) }
+        else if op != "remove" {
+            if op == "comment" || op == "revise" {
+                args.push((item.props.author ?? "office-blood").clone())
+            }
+            if item.props.text is .Some(t) { args.push(t.clone()) }
+            else if item.props.value is .Some(v) {
+                let encoded = std.json.encode<std.json.Value>(v)
+                if encoded.starts_with("\"") { args.push(std.json.decode<str>(encoded)?) }
+                else if encoded.starts_with("[") || encoded.starts_with("{") || encoded == "null" { fail .BadSelector { sel: "scalar value required" } }
+                else { args.push(encoded) }
+            }
+            else { fail .MissingArgs { op: "props.text or props.value" } }
+        }
+        ops.push(ScriptOp { op: op, args: args, sheet: item.sheet, heading: .None })
+    }
+    ops
+}
+
+fn check_fields(script: str) fails { AppError, std.json.Bad } {
+    for entry in std.json.decode<Vec<std.json.Value>>(script)? {
+        let .Object { keys, values } = entry else { fail .BadSelector { sel: "command object" } }
+        for i in 0..keys.len() {
+            let key = keys[i]
+            if key == "props" {
+                let .Object { keys: names, .. } = values[i] else { fail .BadSelector { sel: "props" } }
+                for j in 0..names.len() { let name = names[j]
+                    if name != "text" && name != "value" && name != "author" { fail .BadSelector { sel: name.clone() } }
+                }
+            } else if key != "command" && key != "path" && key != "path2" && key != "type" && key != "sheet" && key != "parent" && key != "after" {
+                fail .BadSelector { sel: key.clone() }
+            }
+        }
+    }
+}
+
+test "OfficeCLI paragraph paths use one-based indexes" {
+    let ops = json_ops(r#"[{"command":"set","path":"/p[2]","props":{"text":"a b"}},{"command":"swap","path":"p[0]","path2":"/p[3]"}]"#)?
+    assert ops[0].args[0] == "p[1]"
+    assert ops[0].args[1] == "a b"
+    assert ops[1].args[1] == "p[2]"
+}

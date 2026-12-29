@@ -273,7 +273,9 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                         let a = token.attr(buf, "val")
                         if a is .Some(at) {
                             cur_style = at.value(buf)
-                            list_id = links.lookup("number:${cur_style}") ?? ""
+                            list_id = style_property(links,cur_style,"number")
+                            cur_list_level = std.num.parse_u64(style_property(links,cur_style,"level")) ?? 0
+                            align = style_property(links,cur_style,"align")
                             if cur_style.starts_with("ListNumber") || cur_style.starts_with("ListBullet") { cur_list = true }
                         }
                     } else if token.named(buf, "numPr") {
@@ -319,12 +321,18 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                                 let key = "${list_id}:${cur_list_level}"
                                 let fmt = links.lookup("override:${key}") ?? (links.lookup("fmt:${abstract_id}:${cur_list_level}") ?? "")
                                 cur_list = fmt != "none"
-                                if fmt == "decimal" || fmt == "upperLetter" || fmt == "lowerLetter" {
+                                if fmt == "decimal" || fmt == "upperLetter" || fmt == "lowerLetter" || fmt == "upperRoman" || fmt == "lowerRoman" {
                                     let initial = links.lookup("start:${key}") ?? (links.lookup("initial:${abstract_id}:${cur_list_level}") ?? "1")
                                     let idx = counters.lookup(key) ?? (std.num.parse_u64(initial) ?? 1)
                                     let n = if idx > 2147483647 { 1 } else { idx }
                                     counters.insert(key,n+1)
-                                    let marker = if fmt == "upperLetter" { "A" } else if fmt == "lowerLetter" { "a" } else { "1" }
+                                    if cur_list_level < 8 {
+                                        for deeper in (cur_list_level+1)..9 {
+                                            let start = links.lookup("start:${list_id}:${deeper}") ?? (links.lookup("initial:${abstract_id}:${deeper}") ?? "1")
+                                            counters.insert("${list_id}:${deeper}",std.num.parse_u64(start) ?? 1)
+                                        }
+                                    }
+                                    let marker = if fmt == "upperRoman" { "I" } else if fmt == "lowerRoman" { "i" } else if fmt == "upperLetter" { "A" } else if fmt == "lowerLetter" { "a" } else { "1" }
                                     cur_style = "ListNumber:${marker}:${n}"
                                 }
                             }
@@ -395,6 +403,8 @@ fn list_prefix(style: str, ordinal: u64) -> str {
     let parts = style.split(":")
     let n = std.num.parse_u64(parts.get_cloned(2) ?? "") ?? ordinal
     let marker = parts.get_cloned(1) ?? ""
+    if marker == "I" { return "${roman(n)}. " }
+    if marker == "i" { return "${std.text.lower(roman(n))}. " }
     if (marker == "A" || marker == "a") && n > 0 {
         let text = office_blood.xlsx.col_letters(n - 1)
         let label: str = ""
@@ -561,7 +571,7 @@ pub fn to_html(blocks: Vec<Block>) -> str {
                         let n = std.num.parse_u64(parts.get_cloned(2) ?? "") ?? 1
                         let marker = parts.get_cloned(1) ?? ""
                         out.push(" value='${n}'")
-                        if marker == "A" || marker == "a" { out.push(" type='${marker}'") }
+                        if marker == "A" || marker == "a" || marker == "I" || marker == "i" { out.push(" type='${marker}'") }
                     }
                     if !para.align.is_empty() { out.push(" style='text-align:${para.align}'") }
                     out.push(">")

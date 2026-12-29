@@ -1,0 +1,61 @@
+namespace office_blood.edit
+
+// Reuse the worksheet's original cell markup, replacing only the cached
+// value and its type. Reject advanced formula records before any disk write.
+fn cache_xml(src: str, sheet: office_blood.xlsx.Sheet) -> str fails { EditError, xml.Error } {
+    let spans = xlsx_cell_row_spans(src)?
+    let out: str = ""
+    let at: u64 = 0
+    for cell in spans.0 {
+        let part = src[cell.start..cell.end].clone()
+        if !part.contains("<f>") && !part.contains("<f ") && !part.contains("<f/") { continue }
+        let r = office_blood.xlsx.ref_row(cell.r)
+        let c = office_blood.xlsx.ref_col(cell.r)
+        if cell.r.is_empty() || r >= sheet.rows.len() || c >= sheet.rows[r].len() || !part.contains("<f>") {
+            fail .NotSupported { what: "unsupported formula record at ${cell.r}" }
+        }
+        let value = sheet.rows[r][c]
+        if value.formula.is_empty() || !value.resolved || value.text.starts_with("#") {
+            fail .NotSupported { what: "cannot recalculate ${sheet.name}!${cell.r}: ${value.text}" }
+        }
+        let end = part.find_from(">",0) ?? part.len()
+        let open = part[..end].clone()
+        for t in ["n","str","e","b"] {
+            open = open.replace(" t=\"${t}\"","").replace(" t='${t}'","")
+        }
+        if open.contains(" t=") { fail .NotSupported { what: "unsupported formula result type" } }
+        if !value.number { open.push(" t=\"str\"") }
+        let rest = part[end..].clone()
+        let cache = "<v>${office_blood.xml_esc_text(value.text)}</v>"
+        let pos = rest.find_from("<v>",0) ?? std.u64.MAX
+        let updated: str = ""
+        if pos != std.u64.MAX {
+            let close = rest.find_from("</v>",pos) ?? std.u64.MAX
+            if close == std.u64.MAX { fail .BadPath { path: cell.r.clone() } }
+            updated = office_blood.splice_at(rest,pos,close+4,cache)
+        } else if rest.contains("<v/>") { updated = rest.replace("<v/>",cache) }
+        else if rest.contains("<v />") { updated = rest.replace("<v />",cache) }
+        else if rest.contains("<v ") { fail .NotSupported { what: "nonstandard cache" } }
+        else { updated = rest.replace("</f>","</f>${cache}") }
+        out.push(src[at..cell.start])
+        out.push(open)
+        out.push(updated)
+        at = cell.end
+    }
+    out.push(src[at..])
+    out
+}
+
+pub fn recalc(file: str) needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, xml.Error, EditError, std.Malformed } {
+    if office_blood.ext_of(file) != "xlsx" { fail .NotSupported { what: "recalc expects XLSX" } }
+    let a = zip.Archive.from_bytes(std.sys.Fs.read(file)?)?
+    let opts = zip.Options.default()
+    let paths = office_blood.xlsx.sheet_paths(a,opts)?
+    let sheets = office_blood.xlsx.parse_book(a,opts,true)?
+    for i in 0..paths.len() {
+        let src = std.text.from_utf8(a.bytes(paths[i],opts)?)?
+        let changed = cache_xml(src,sheets[i])?
+        if changed != src { a.put(paths[i],std.bytes.of_str(changed),.Deflated)? }
+    }
+    std.sys.Fs.write(file,zip.Archive.to_bytes(a))?
+}

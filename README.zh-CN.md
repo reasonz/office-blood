@@ -114,6 +114,39 @@ printf '# Notes\nDraft\n' > notes.md
 
 UTF-8 XML 以 JSON 字符串存储，二进制数据以 Base64 存储。重新打包可能改变 ZIP 元数据和压缩方式。完整导出可能包含隐藏工作表、批注、作者信息和附件，分享前请检查内容。
 
+### 批量编辑、Word 审阅与公式重算
+
+0.1.5 源码版新增以下命令。请在副本上操作，它们直接修改文件。上方的性能与体积数字来自 0.1.4。
+
+~~~sh
+cp real.docx review.docx
+./office-blood edit review.docx track on
+./office-blood edit review.docx revise 'p[1]' Alice 'Revised paragraph'
+./office-blood edit review.docx comment 'p[1]' Bob 'Please verify this statement.'
+./office-blood edit review.docx track off
+./office-blood batch review.docx --commands '[{"command":"set","path":"/p[3]","props":{"text":"Next topic"}}]'
+cp formula.xlsx calculations.xlsx
+./office-blood batch calculations.xlsx --commands '[{"command":"set","path":"/公式/A1","props":{"value":"8"}}]'
+./office-blood recalc calculations.xlsx
+~~~
+
+- `batch` 保留逐行脚本，也接受 `--input commands.json`、`--commands` 或标准输入。支持部分 OfficeCLI JSON 命令，包含 Word 的 `set/add/remove/move/swap`、Excel 的 `set/remove`、幻灯片标题 `set`。`/p[1]`、`/slide[1]/title` 从 1 开始，原生 `p[0]`、`slide[0].title` 从 0 开始。单元格使用 `/工作表名/A1` 或 `A1` 加数字 `sheet`。一个命令失败即放弃此次批处理。暂不支持任意形状或样式属性。
+- `track` 设置 Word 后续交互编辑的修订开关。CLI 的 `set` 始终直接替换。`revise` 写入原生删除和插入记录，适用于非空普通段落，已有修订、书签、批注、超链接或图片时请先处理这些对象。`comment` 写入段落范围的原生批注。未实现回复、解决批注或批量接受修订。
+- Word 预览增加段落样式继承、对齐、罗马编号和下级编号重置。自定义多级编号模板及复杂版式仍有限制。
+- `recalc` 忽略已有缓存并按依赖关系刷新受支持的普通公式，保留公式和无关部件。支持算术、跨表引用和部分函数。检测到循环或无法求值时不写盘。共享公式、数组公式、外部工作簿和完整 Excel 语义不在支持范围内。读取和普通编辑仍沿用原有缓存。
+- MCP 新增 `batch_edit`（`commands` 为 JSON 数组字符串）、`revise_paragraph`、`comment_paragraph`（均传 `file,target,author,text`）、`recalculate_workbook` 和 `validate_schema`（传 `file`）。
+
+### Open XML 架构校验
+
+默认 `validate` 继续执行内置结构检查。`--schema` 使用可选的微软 Open XML SDK 3.3.0，按 Office 2019 目标执行架构和语义检查，输出错误、部件路径及 XPath。需要 .NET 8 SDK 构建辅助程序和 .NET 8 运行时。辅助程序不可用会返回错误。校验范围由 SDK 的版本和规则决定，不能保证所有扩展和应用行为一致。
+
+~~~sh
+dotnet publish tools/schema -c Release -o dist/schema
+export PATH="$PWD/dist/schema:$PATH"
+./office-blood validate review.docx --schema
+python3 bench/review.py ./office-blood --schema
+~~~
+
 ### PDF → Markdown
 
 ~~~sh

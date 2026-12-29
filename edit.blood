@@ -394,6 +394,7 @@ fn preserve_xf(old: str, replacement: str) -> str fails { xml.Error } {
 }
 
 pub fn xlsx_set(sheet_xml: str, ref_name: str, value: str) -> str fails { xml.Error, EditError } {
+    check_address(ref_name)?
     let (cells, rows) = xlsx_cell_row_spans(sheet_xml)?
     let col = office_blood.xlsx.ref_col(ref_name)
     let row0 = office_blood.xlsx.ref_row(ref_name)
@@ -458,6 +459,7 @@ pub fn xlsx_addrow(sheet_xml: str, line: str) -> str fails { xml.Error, EditErro
 }
 
 pub fn xlsx_remove(sheet_xml: str, ref_name: str) -> str fails { xml.Error, EditError } {
+    check_address(ref_name)?
     let (cells, _rows) = xlsx_cell_row_spans(sheet_xml)?
     for cs in cells {
         if cs.r == ref_name {
@@ -827,4 +829,17 @@ test "cell styles survive changes to cell type and clearing" {
     assert updated.contains("s=\"5\"")
     assert updated.contains("inlineStr")
     assert xlsx_remove(updated,"A1")?.contains("s=\"5\"")
+}
+
+fn check_address(address: str) fails { EditError } {
+    let letters: u64 = 0
+    let digits: u64 = 0
+    for c in address.chars() {
+        if c >= 65 && c <= 90 && digits == 0 { letters += 1 }
+        else if c >= 48 && c <= 57 && (digits > 0 || c != 48) { digits += 1 }
+        else { fail .BadPath { path: address.clone() } }
+    }
+    if letters < 1 || letters > 3 || digits < 1 || digits > 7 || office_blood.xlsx.ref_row(address) >= 1048576 || office_blood.xlsx.ref_col(address) >= 16384 {
+        fail .BadPath { path: address.clone() }
+    }
 }

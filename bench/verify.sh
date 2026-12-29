@@ -10,3 +10,4 @@ for check in bench/integration/check.py bench/word.py bench/corpus.py bench/pari
     python3 "$check" ./office_blood_quality "$office"
 done
 python3 bench/pdf/check.py ./office_blood_quality
+python3 bench/review.py ./office_blood_quality

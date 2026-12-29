@@ -101,11 +101,11 @@ pub enum Cmd {
     @cli.Command(help: "Run an MCP server over stdio (JSON-RPC), exposing read/create/edit tools to AI agents")
     Mcp {},
     /// Surgically edit a document in place (only the touched XML part changes)
-    @cli.Command(help: "Edit in place: list | set PATH VALUE | add ... | remove PATH | move A B | swap A B")
+    @cli.Command(help: "Edit in place: list | track on/off | revise/comment PATH AUTHOR TEXT | set PATH VALUE | add ... | remove PATH | move A B | swap A B")
     Edit {
         @cli.Command(positional: true, help: "Document to edit")
         file: str,
-        @cli.Command(positional: true, help: "Operation: list|set|add|remove")
+        @cli.Command(positional: true, help: "Operation: list|set|add|remove|revise|comment")
         op: str,
         @cli.Command(positional: true, help: "Operation arguments: path/value...; -s picks the xlsx sheet, -H the docx heading level")
         args: Vec<str>,
@@ -115,12 +115,16 @@ pub enum Cmd {
         heading: Option<u64>,
     },
     /// Apply a script of edit commands in one transaction (all succeed or nothing changes)
-    @cli.Command(help: "Apply SCRIPT (one edit command per line, # comments, inline -s/-H) to FILE in a single read/write transaction")
+    @cli.Command(help: "Apply a line script or JSON array from SCRIPT, --input, --commands or stdin in one transaction")
     Batch {
         @cli.Command(positional: true, help: "Document")
         file: str,
         @cli.Command(positional: true, help: "Script file with edit commands, one per line")
-        script: str,
+        script: Option<str>,
+        @cli.Command(help: "JSON array or line script file")
+        input: Option<str>,
+        @cli.Command(help: "Inline JSON command array")
+        commands: Option<str>,
     },
     /// Select elements with a selector and print their edit paths
     @cli.Command(help: "Query: docx p | p[N] | p~/text/ | tbl | bold | list; xlsx sheet | cell | cell[A1] | row[N] | bold | formula; pptx slide | slide[N] | title | title~/x/ | body")
@@ -130,9 +134,16 @@ pub enum Cmd {
         @cli.Command(positional: true, help: "Selector")
         sel: str,
     },
+    @cli.Command(help: "Refresh supported XLSX formula caches in place")
+    Recalc {
+        @cli.Command(positional: true, help: "Workbook")
+        file: str,
+    },
     /// Structural validation: zip integrity, required parts, XML well-formedness, content types
     @cli.Command(help: "Validate structure: container integrity, required parts, XML well-formedness, content-type coverage")
     Validate {
+        @cli.Command(help: "Check against Office 2019 schemas with office-blood-schema")
+        schema: bool,
         @cli.Command(positional: true, help: "Document")
         file: str,
     },
@@ -278,7 +289,7 @@ fn run_info(file: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys
     0
 }
 
-fn join_args(args: [str], sep: str) -> str {
+pub fn join_args(args: [str], sep: str) -> str {
     let out: str = ""
     let first = true
     for x in args {
@@ -303,7 +314,10 @@ pub fn edit_apply(file: str, op: str, args: Vec<str>, sheet: Option<u64>, headin
     }
     if ext == "docx" {
         let xml = std.text.from_utf8(a.bytes("word/document.xml", opts)?)?
-        if op == "list" {
+        if op == "revise" || op == "comment" || op == "track" {
+            office_blood.edit.review(mut a,xml,op,args)?
+            save_archive(file,a)?
+        } else if op == "list" {
             return office_blood.edit.docx_list(xml)?
         } else if op == "set" {
             if args.len() < 2 { fail .MissingArgs { op: "set <path> <value>" } }
@@ -686,11 +700,13 @@ fn parse_script(script: str) -> Vec<ScriptOp> fails { AppError } {
             let tok = toks.get_cloned(i) ?? ""
             if tok == "-s" {
                 let v = toks.get_cloned(i + 1) ?? ""
-                sheet = .Some(std.num.parse_u64(v) ?? 0)
+                let .Some(n) = (try std.num.parse_u64(v)).ok() else { fail .BadSelector { sel: v } }
+                sheet = .Some(n)
                 i += 1
             } else if tok == "-H" {
                 let v = toks.get_cloned(i + 1) ?? ""
-                heading = .Some(std.num.parse_u64(v) ?? 0)
+                let .Some(n) = (try std.num.parse_u64(v)).ok() else { fail .BadSelector { sel: v } }
+                heading = .Some(n)
                 i += 1
             } else {
                 args.push(tok)
@@ -702,7 +718,7 @@ fn parse_script(script: str) -> Vec<ScriptOp> fails { AppError } {
     ops
 }
 
-pub fn batch_apply(file: str, ops: Vec<ScriptOp>) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error, xml.Error, AppError, office_blood.edit.EditError, std.Malformed } {
+fn batch_apply(file: str, ops: Vec<ScriptOp>, mut log: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, xml.Error, AppError, office_blood.edit.EditError, std.Malformed } {
     let bytes = std.sys.Fs.read(file)?
     let a = zip.Archive.from_bytes(bytes)?
     let opts = zip.Options.default()
@@ -711,8 +727,10 @@ pub fn batch_apply(file: str, ops: Vec<ScriptOp>) -> u64 needs { std.sys.Fs, std
     if ext == "docx" {
         for so in ops {
             let xml = std.text.from_utf8(a.bytes("word/document.xml", opts)?)?
-            if so.op == "list" {
-                std.sys.Stdio.write_out(office_blood.edit.docx_list(xml)?)?
+            if so.op == "revise" || so.op == "comment" || so.op == "track" {
+                office_blood.edit.review(mut a,xml,so.op,so.args)?
+            } else if so.op == "list" {
+                log.push(office_blood.edit.docx_list(xml)?)
             } else if so.op == "set" {
                 if so.args.len() < 2 { fail AppError.MissingArgs { op: "set <path> <value>" } }
                 let path = so.args.get_cloned(0) ?? ""
@@ -741,12 +759,18 @@ pub fn batch_apply(file: str, ops: Vec<ScriptOp>) -> u64 needs { std.sys.Fs, std
         let paths = office_blood.xlsx.sheet_paths(a, opts)?
         for so in ops {
             let idx = so.sheet ?? 0
+            let ref_name = so.args.get_cloned(0) ?? ""
+            if (so.op == "set" || so.op == "remove") && ref_name.starts_with("/") {
+                let parts = ref_name.split("/")
+                if parts.len() != 3 || so.sheet is .Some(_) { fail .BadSelector { sel: ref_name.clone() } }
+                idx = office_blood.xlsx.named_sheet(a,parts[1])? ?? std.u64.MAX
+                ref_name = parts[2].clone()
+            }
             if idx >= paths.len() { fail office_blood.edit.EditError.IndexOutOfRange { path: "sheet[$idx]", len: paths.len() } }
             let spath = paths.get_cloned(idx) ?? ""
             let xml = std.text.from_utf8(a.bytes(spath, opts)?)?
             if so.op == "set" {
                 if so.args.len() < 2 { fail AppError.MissingArgs { op: "set <ref> <value>" } }
-                let ref_name = so.args.get_cloned(0) ?? ""
                 let value = join_args(so.args[1..], " ")
                 a.put(spath, std.bytes.of_str(office_blood.edit.xlsx_set(xml, ref_name, value)?), .Deflated)?
             } else if so.op == "addrow" {
@@ -755,7 +779,6 @@ pub fn batch_apply(file: str, ops: Vec<ScriptOp>) -> u64 needs { std.sys.Fs, std
                 a.put(spath, std.bytes.of_str(office_blood.edit.xlsx_addrow(xml, line)?), .Deflated)?
             } else if so.op == "remove" {
                 if so.args.is_empty() { fail AppError.MissingArgs { op: "remove <ref>" } }
-                let ref_name = so.args.get_cloned(0) ?? ""
                 a.put(spath, std.bytes.of_str(office_blood.edit.xlsx_remove(xml, ref_name)?), .Deflated)?
             } else if so.op == "move-sheet" || so.op == "swap-sheet" {
                 if so.args.len() < 2 { fail AppError.MissingArgs { op: so.op.clone() } }
@@ -781,7 +804,7 @@ pub fn batch_apply(file: str, ops: Vec<ScriptOp>) -> u64 needs { std.sys.Fs, std
                     if !sl.title.is_empty() { out.push(" (${office_blood.truncate_chars(sl.title, 40)})") }
                     out.push(": ${sl.body.len()} body paragraphs\n")
                 }
-                std.sys.Stdio.write_out(out)?
+                log.push(out)
             } else if so.op == "set" {
                 if so.args.len() < 2 { fail AppError.MissingArgs { op: "set slide[i].title|body[j] <value>" } }
                 let path = so.args.get_cloned(0) ?? ""
@@ -843,10 +866,36 @@ pub fn batch_apply(file: str, ops: Vec<ScriptOp>) -> u64 needs { std.sys.Fs, std
     applied
 }
 
-fn run_batch(file: str, script_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error, xml.Error, AppError, office_blood.edit.EditError, std.Malformed } {
-    let script = std.sys.Fs.read(script_path)?
-    let ops = parse_script(std.text.from_utf8(script)?)?
-    let n = batch_apply(file, ops)?
+pub fn json_batch(file: str, script: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, xml.Error, AppError, office_blood.edit.EditError, std.Malformed, std.json.Bad } {
+    let log: str = ""
+    batch_apply(file,json_ops(script)?,mut log)?
+}
+
+fn run_batch(file: str, path: Option<str>, input: Option<str>, commands: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error, xml.Error, AppError, office_blood.edit.EditError, std.Malformed, std.json.Bad } {
+    if (commands is .Some(_) && (path is .Some(_) || input is .Some(_))) || (path is .Some(_) && input is .Some(_)) {
+        fail .BadSelector { sel: "choose only one batch input" }
+    }
+    let script = (commands ?? "").clone()
+    if commands is .None && input is .None && path is .None {
+        let data = std.bytes.Bytes.new()
+        loop {
+            let chunk = std.bytes.Bytes.with_capacity(65536)
+            let n = std.sys.Stdio.read_in(mut chunk)?
+            if n == 0 { break }
+            data.push_bytes(chunk.view_of())
+        }
+        script = std.text.from_utf8(std.bytes.Bytes.into_vec(move data))?
+    }
+    for opt in [path.clone(),input.clone()] {
+        if opt is .Some(p) {
+            script = std.text.from_utf8(std.sys.Fs.read(p)?)?
+        }
+    }
+    if script.trim().is_empty() { fail .MissingArgs { op: "batch" } }
+    let ops = if script.trim().starts_with("[") { json_ops(script)? } else { parse_script(script)? }
+    let log: str = ""
+    let n = batch_apply(file,ops,mut log)?
+    std.sys.Stdio.write_out(log)?
     std.sys.Stdio.write_out("applied=$n operations\n")?
     0
 }
@@ -857,13 +906,30 @@ fn run_query(file: str, sel: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fail
     0
 }
 
+pub fn schema_report(file: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("office-blood-schema")
+    std.sys.arg(mut cmd,file.clone())
+    try {
+        let result = std.sys.Process.run(cmd)?
+        result.stdout
+    } catch {
+        std.sys.Nonzero { .. } | std.sys.IoError { .. } => "Cannot run office-blood-schema. Install the optional SDK helper on PATH.\n"
+    }
+}
+
+fn run_schema(file: str) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let report = schema_report(file)
+    std.sys.Stdio.write_out(report)?
+    if report.starts_with("ok ") { 0 } else if report.starts_with("Cannot") { 4 } else { 3 }
+}
+
 fn run_validate(file: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error, xml.Error, std.Malformed } {
     let out = office_blood.query.validate_file(file)?
     std.sys.Stdio.write_out(out)?
     if out.starts_with("ok") { 0 } else { 3 }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     try {
         let cmd = cli.parse<Cmd>(std.os.args())?
         match cmd {
@@ -871,9 +937,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             Cmd.Create { format, out, input } => run_create(format, out, input)?,
             Cmd.Info { file } => run_info(file)?,
             Cmd.Edit { file, op, args, sheet, heading } => run_edit(file, op, args, sheet, heading)?,
-            Cmd.Batch { file, script } => run_batch(file, script)?,
+            Cmd.Batch { file, script, input, commands } => run_batch(file, script, input, commands)?,
             Cmd.Query { file, sel } => run_query(file, sel)?,
-            Cmd.Validate { file } => run_validate(file)?,
+            Cmd.Recalc { file } => { office_blood.edit.recalc(file)?; 0 },
+            Cmd.Validate { file, schema } => if schema { run_schema(file)? } else { run_validate(file)? },
             Cmd.Merge { template, out, data } => run_merge(template, out, data)?,
             Cmd.Raw { file, part } => run_raw(file, part)?,
             Cmd.RawSet { file, part, input } => run_raw_set(file, part, input)?,

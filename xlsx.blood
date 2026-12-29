@@ -378,6 +378,10 @@ pub fn sheet_paths(archive: zip.Archive, opts: zip.Options) -> Vec<str> fails { 
 
 /// Parse every sheet of an open .xlsx archive.
 pub fn parse(archive: zip.Archive, opts: zip.Options) -> Vec<Sheet> fails { zip.Error, xml.Error } {
+    parse_book(archive,opts,false)?
+}
+
+pub fn parse_book(archive: zip.Archive, opts: zip.Options, refresh: bool) -> Vec<Sheet> fails { zip.Error, xml.Error } {
     let wb = archive.bytes("xl/workbook.xml", opts)?
     let refs = parse_workbook(wb.view_of())?
     let targets: Map<str, str> = Map.new()
@@ -402,6 +406,13 @@ pub fn parse(archive: zip.Archive, opts: zip.Options) -> Vec<Sheet> fails { zip.
         let path = sheet_path(target, i)
         let ws = archive.bytes(path, opts)?
         let rows = parse_sheet(ws.view_of(), shared, bold_xfs)?
+        if refresh {
+            for r in 0..rows.len() {
+                for c in 0..rows[r].len() {
+                    if !rows[r][c].formula.is_empty() { rows[r][c].text = "" }
+                }
+            }
+        }
         let merges = parse_merges(ws.view_of())?
         sheets.push(Sheet { name: rf.name, rows: rows, merges: merges })
     }
@@ -1337,4 +1348,13 @@ test "two argument numeric formulas retain argument order and sign" {
     assert eval_formula("INT(-2.3)", rows) == "-3"
     assert eval_formula("POWER(7,2)", rows) == "49"
     assert eval_formula("POWER(0,-1)", rows) == "#DIV/0!"
+}
+
+pub fn named_sheet(a: zip.Archive, name: str) -> Option<u64> fails { zip.Error, xml.Error } {
+    let wb = a.bytes("xl/workbook.xml",zip.Options.default())?
+    let sheets = parse_workbook(wb.view_of())?
+    for i in 0..sheets.len() {
+        if sheets[i].name == name { return .Some(i) }
+    }
+    .None
 }

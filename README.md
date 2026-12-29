@@ -114,6 +114,39 @@ The default `dump` output represents selected document content. It omits feature
 
 UTF-8 XML is stored as JSON strings and binary data as Base64. Repacking can change ZIP metadata and compression. A full export can contain hidden sheets, comments, author metadata and attachments. Review it before sharing.
 
+### Batch editing, Word review and formula recalculation
+
+The 0.1.5 source build adds the following commands. Work on copies as edits are in place. Performance and size measurements above describe 0.1.4.
+
+~~~sh
+cp real.docx review.docx
+./office-blood edit review.docx track on
+./office-blood edit review.docx revise 'p[1]' Alice 'Revised paragraph'
+./office-blood edit review.docx comment 'p[1]' Bob 'Please verify this statement.'
+./office-blood edit review.docx track off
+./office-blood batch review.docx --commands '[{"command":"set","path":"/p[3]","props":{"text":"Next topic"}}]'
+cp formula.xlsx calculations.xlsx
+./office-blood batch calculations.xlsx --commands '[{"command":"set","path":"/公式/A1","props":{"value":"8"}}]'
+./office-blood recalc calculations.xlsx
+~~~
+
+- `batch` accepts line scripts, `--input commands.json`, `--commands` or stdin. The OfficeCLI JSON subset includes Word `set/add/remove/move/swap`, Excel `set/remove` and slide title `set`. Use one-based `/p[1]` and `/slide[1]/title` or native zero-based `p[0]` and `slide[0].title`. Address cells with `/Sheet name/A1` or `A1` and a numeric `sheet`. Failed operations abort the batch before saving. Arbitrary shape and style properties are unsupported.
+- `track` toggles future interactive tracking in Word. CLI `set` always edits directly. `revise` writes native deletion and insertion records for a nonempty plain paragraph. Existing revisions, bookmarks, comments, hyperlinks or images can prevent replacement. `comment` anchors a native Word comment to the paragraph. Replies, resolution and bulk acceptance are unsupported.
+- Word previews add inherited paragraph properties, alignment, Roman numbering and nested counter resets. Custom multilevel templates and complex layouts remain limited.
+- `recalc` bypasses caches and updates supported ordinary formulas in dependency order, preserving formulas and unrelated parts. It covers arithmetic, cross-sheet references and selected functions. Detected cycles or evaluation failures abort the save. Shared/array formulas, external workbooks and full Excel semantics are unsupported. Ordinary reads and edits still use existing caches.
+- MCP adds `batch_edit` (pass `commands` as a JSON array string), `revise_paragraph` and `comment_paragraph` (pass `file,target,author,text`), `recalculate_workbook` and `validate_schema` (pass `file`).
+
+### Open XML schema validation
+
+Default `validate` performs built-in structural checks. `--schema` uses the optional Microsoft Open XML SDK 3.3.0 to check Office 2019 schemas and semantic constraints, reporting errors, parts and XPath locations. Build the companion with the .NET 8 SDK and provide the .NET 8 runtime. A missing helper returns an error. Coverage depends on the SDK version and cannot guarantee application behavior or every extension.
+
+~~~sh
+dotnet publish tools/schema -c Release -o dist/schema
+export PATH="$PWD/dist/schema:$PATH"
+./office-blood validate review.docx --schema
+python3 bench/review.py ./office-blood --schema
+~~~
+
 ### PDF → Markdown
 
 ~~~sh
