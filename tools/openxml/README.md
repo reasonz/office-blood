@@ -16,6 +16,6 @@ blood test
 ## Limits
 
 - The SDK metadata contains multiple Office versions. The native profile does not select an Office version. It checks recognized roots under word, xl and ppt and does not validate arbitrary custom XML.
-- The compiler approximates all-groups and upper bounds above 16, and treats wildcard subtrees as opaque. Unknown extension namespaces and alternate content are not fully evaluated.
-- Required attributes, selected numeric types, booleans and enumerations are checked. Unsupported attribute types, some unknown attributes, string patterns, facets, text content and most application-specific semantic constraints are not checked.
+- The compiler approximates all-groups and upper bounds above 16, and treats wildcard subtrees as opaque. For mc:AlternateContent, the validator follows the fallback branch when present. It does not negotiate support for all extension namespaces.
+- Required attributes, selected numeric types, hexadecimal values and byte lengths, booleans and enumerations are checked. Unsupported attribute types, some unknown attributes, string patterns, facets, text content and most application-specific semantic constraints are not checked.
 - OPC checks cover required parts, content types, relationship IDs and internal targets. External relationships are never fetched. An accepted package can still have compatibility or rendering issues.

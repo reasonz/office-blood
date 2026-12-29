@@ -8,26 +8,30 @@
 
 ## 体积、性能与输出效果
 
-**0.1.5 源码构建版为 4.85 MB**（macOS arm64，含 PDFBlood 和原生架构表），OfficeCLI 1.0.169 为 34.03 MB。此前的 [0.1.3](bench/results/README.md) 为 1.22 MB。以下测试仅涵盖 Office 命令。 [0.1.4 基线](bench/results/0.1.4.md)
+**0.1.6 源码构建版为 4.87 MB**（macOS arm64，含 PDFBlood 和原生架构表），OfficeCLI 1.0.169 为 34.03 MB。此前的 [0.1.3](bench/results/README.md) 为 1.22 MB。以下测试仅涵盖 Office 命令。 [0.1.4 基线](bench/results/0.1.4.md)
 
 ### 命令耗时
 
 测试环境为 Apple M4、macOS 27.2.1。每款工具先在独立副本上运行一次，再对同一路径运行 20 次。下表取后 20 次的中位数。每次调用均启动新的 CLI 进程，允许 OfficeCLI 复用常驻进程。
 
-| 测试任务 | office-blood 0.1.5 | OfficeCLI 1.0.169 | 加速倍数 |
+| 测试任务 | office-blood 0.1.6 | OfficeCLI 1.0.169 | 加速倍数 |
 | --- | ---: | ---: | ---: |
-| DOCX 文本 · 5 段 | 3.91 ms | 133.62 ms | 34.2× |
-| DOCX 文本 · 5,001 段 | 10.10 ms | 159.45 ms | 15.8× |
-| XLSX 取值 · 20,010 格 | 14.03 ms | 151.11 ms | 10.8× |
-| PPTX 文本 · 100 页 | 4.00 ms | 135.30 ms | 33.8× |
-| DOCX 转 HTML · 5 段 | 4.08 ms | 140.43 ms | 34.4× |
-| 替换首段并写盘 · 5 段 | 10.97 ms | 466.11 ms | 42.5× |
+| DOCX 文本 · 5 段 | 3.98 ms | 137.46 ms | 34.5× |
+| DOCX 文本 · 5,001 段 | 10.75 ms | 165.68 ms | 15.4× |
+| XLSX 取值 · 20,010 格 | 15.45 ms | 160.88 ms | 10.4× |
+| PPTX 文本 · 100 页 | 4.42 ms | 146.70 ms | 33.2× |
+| DOCX 转 HTML · 5 段 | 4.20 ms | 148.24 ms | 35.3× |
+| 替换首段并写盘 · 5 段 | 11.07 ms | 480.12 ms | 43.4× |
 
 双方使用相同的源文件，输出格式有所不同。HTML 一项仅计生成耗时，不含浏览器绘制。编辑耗时包含写盘。[首次耗时、P95、原始数据与复测方法](bench/results/main.md)
 
 ### 输出验证
 
-**[36 份外部样本](bench/field)**。新版生成 36 份非空 HTML，OfficeCLI 生成 35 份。共同成功的 35 份中，源文本片段命中数分别为 2,092/2,092 和 2,071/2,092。针对旧版已知问题设计的 21 项专项检查中，0.1.3 通过 2 项，新版通过 21 项，OfficeCLI 通过 19 项。这些检查不衡量像素级还原度。
+**[54 份外部样本](bench/field)** 中，0.1.6、0.1.5 和 OfficeCLI 分别生成 54、53、53 份非空 HTML。0.1.6 与 OfficeCLI 共同成功的 53 份中，源文本命中数分别为 10,018/10,018 和 9,996/10,018。三个版本分别通过 27、21、23 项专项检查，共 27 项。这组开发测试只检查部分文本、标记和样式，不能衡量像素级还原度。
+
+0.1.6 增强了 Word 字符底纹和大小写、Excel 粗体、缩进及垂直对齐，以及 PPT 基线偏移和文字装饰。一张在 0.1.5 中超过 45 秒仍未完成的工作表，现在可输出全部 5 万个双列合并标记。
+
+公式引擎新增 ROUNDUP、ROUNDDOWN、TRUNC、SIGN、QUOTIENT 和科学计数法支持。从公开工作簿提取的 [42 个独立计算用例](bench/field/scalar.json)涵盖 11 个函数，结果均与数值缓存相符。测试代入数值参数，排除了错误、区域和嵌套表达式。
 
 - **文本与数值**。去除标签后，两款工具在四份读取样本上的结果均与源 XML 一致。其中包括 Word 的 5,001 段、Excel 的 20,010 个单元格，以及 PPT 的 100 页共 400 段文字。
 - **编辑与渲染**。5 份综合样本通过了指定项目的检查，涵盖合并单元格、日期与货币格式、跨表引用、图片和图表数据等。编辑后，目标部件以外的内容均保持不变。
@@ -43,13 +47,13 @@
 
 ## 安装
 
-| 平台 | 0.1.5 |
+| 平台 | 0.1.6 |
 | --- | --- |
-| macOS · Apple Silicon | [macOS ARM64](https://github.com/reasonz/office-blood/releases/download/v0.1.5/office-blood-0.1.5-macos-arm64.tar.gz) |
-| Linux · x86-64 | [Linux x64](https://github.com/reasonz/office-blood/releases/download/v0.1.5/office-blood-0.1.5-linux-x64.tar.gz) |
-| Windows · x86-64 | [Windows x64](https://github.com/reasonz/office-blood/releases/download/v0.1.5/office-blood-0.1.5-windows-x64.zip) |
+| macOS · Apple Silicon | [macOS ARM64](https://github.com/reasonz/office-blood/releases/download/v0.1.6/office-blood-0.1.6-macos-arm64.tar.gz) |
+| Linux · x86-64 | [Linux x64](https://github.com/reasonz/office-blood/releases/download/v0.1.6/office-blood-0.1.6-linux-x64.tar.gz) |
+| Windows · x86-64 | [Windows x64](https://github.com/reasonz/office-blood/releases/download/v0.1.6/office-blood-0.1.6-windows-x64.zip) |
 
-下载对应平台的压缩包，与 [SHA256SUMS.txt](https://github.com/reasonz/office-blood/releases/download/v0.1.5/SHA256SUMS.txt) 核对 SHA-256 后解压。进入解压目录，运行 `./office-blood --version`，Windows PowerShell 用户运行 `.\office-blood.exe --version`。macOS 构建未经 Apple 公证。
+下载对应平台的压缩包，与 [SHA256SUMS.txt](https://github.com/reasonz/office-blood/releases/download/v0.1.6/SHA256SUMS.txt) 核对 SHA-256 后解压。进入解压目录，运行 `./office-blood --version`，Windows PowerShell 用户运行 `.\office-blood.exe --version`。macOS 构建未经 Apple 公证。
 
 ## 从源码构建
 
@@ -113,7 +117,7 @@ UTF-8 XML 以 JSON 字符串存储，二进制数据以 Base64 存储。重新�
 
 ### 批量编辑、Word 审阅与公式重算
 
-以下命令使用 0.1.5 源码构建版。编辑会直接修改文件，请使用副本。
+以下命令使用 0.1.6 源码构建版。编辑会直接修改文件，请使用副本。
 
 ~~~sh
 cp real.docx review.docx
@@ -148,7 +152,7 @@ cp real.pptx slides.pptx
 
 `validate` 检查文档包结构，`validate --schema` 和 MCP `validate_schema` 进一步使用 Blood 原生校验器检查子元素顺序、必填属性、部分类型、重复 ID 和内部关系目标。架构数据随可执行文件分发，运行时无需 .NET、Python 或网络。诊断包含部件路径与字节位置。
 
-[专项测试](bench/results/schema.json)中，两款工具均接受 3 份对照文件，并拒绝 12 份各含一处错误的文件。此结果不能推导出完整架构兼容性。当前未覆盖所有版本、扩展、取值约束和应用语义，详见[规则来源与限制](tools/openxml)及[外部文档对照](bench/field)。同一开发样本集中，双方均给出结论的 35 份外部文档有 31 份通过、4 份报错。另 1 份深层表格仅原生工具在 45 秒内给出结论。
+[专项测试](bench/results/schema.json)中，两款工具均接受 3 份对照文件，并拒绝 14 份各含一处错误的文件。此结果不能推导出完整架构兼容性。当前未覆盖所有版本、扩展、取值约束和应用语义，详见[规则来源与限制](tools/openxml)及[外部文档对照](bench/field)。同一开发样本集中，双方均给出结论的 53 份外部文档有 44 份通过、9 份报错。另 1 份深层表格仅原生工具在 45 秒内给出结论。
 
 ~~~sh
 ./office-blood validate review.docx --schema

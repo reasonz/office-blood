@@ -14,6 +14,16 @@
     "native_valid": true,
     "officecli_valid": true
   },
+  "short-rsid": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
+  "invalid-hex-rsid": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
   "unknown-child": {
     "expected_valid": false,
     "native_valid": false,
