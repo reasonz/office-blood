@@ -142,5 +142,77 @@
   "aascu.org_hbcu_leadershipsummit_cooper_.pptx": {
     "native": true,
     "officecli": true
+  },
+  "bib-chernigovka.netdo.ru_download_docs_17459.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "bug65649.docx": {
+    "native": false,
+    "officecli": false
+  },
+  "chartex.docx": {
+    "native": false,
+    "officecli": false
+  },
+  "drawing.docx": {
+    "native": false,
+    "officecli": false
+  },
+  "heading123.docx": {
+    "native": false,
+    "officecli": false
+  },
+  "testComment.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "2411-Performance_Up.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "ArtisticEffectSample.pptx": {
+    "native": false,
+    "officecli": false
+  },
+  "alterman_security.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "aptia.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "at.ecodesign.www_downloads_Vertiefungsvortrag_elektronik.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "45540_form_Header.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "54288-ref.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "57893-many-merges.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "CustomXMLMapping-singleattributenamespace.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "FormatChoiceTests.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "FormulaEvalTestData_Copy.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "EmbeddedVideo.pptx": {
+    "native": true,
+    "officecli": true
   }
 }

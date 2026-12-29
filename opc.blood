@@ -53,3 +53,25 @@ test "resolve OPC relationships relative to their source part" {
     assert internal_path("ppt/slides/_rels/slide1.xml.rels","../media/image.png") == "ppt/media/image.png"
     assert internal_path("xl/_rels/workbook.xml.rels","/xl/styles.xml") == "xl/styles.xml"
 }
+
+fn chart_roots(data: [u8], mut index: Map<str,str>) fails { xml.Error } {
+    let parser = xml.Scanner.new()
+    parser.push(data)
+    parser.finish()
+    loop {
+        match parser.next()? {
+            .Token { token } => {
+                let b = parser.buffer()
+                if !(token.kind is .StartTag | .EmptyTag) || !token.named(b,"Override") { continue }
+                let kind = office_blood.attr_str(token.attr(b,"ContentType"),b)
+                let path = office_blood.attr_str(token.attr(b,"PartName"),b)
+                if kind == "application/vnd.openxmlformats-officedocument.drawingml.chart+xml" {
+                    index.insert("P ${path}","c:chartSpace")
+                } else if kind == "application/vnd.ms-office.chartex+xml" {
+                    index.insert("P ${path}","cx:chartSpace")
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+}

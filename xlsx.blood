@@ -549,7 +549,14 @@ fn fe_primary(s: str, pos: u64, rows: Vec<Vec<Cell>>) -> FOut {
             let cc = fe_char_at(s, q)
             if (cc >= 48 && cc <= 57) || cc == 46 { q = fe_advance(s, q) } else { break }
         }
-        let v = fe_parse_num(s[p..q]) ?? 0.0
+        if fe_char_at(s,q) == 69 || fe_char_at(s,q) == 101 {
+            q += 1
+            if fe_char_at(s,q) == 43 || fe_char_at(s,q) == 45 { q += 1 }
+            let start = q
+            while q < s.len() && s.byte(q) >= 48 && s.byte(q) <= 57 { q += 1 }
+            if q == start { return fe_error("#VALUE!",q) }
+        }
+        let .Some(v) = fe_parse_num(s[p..q]) else { return fe_error("#VALUE!",q) }
         return FOut { val: v, err: "", pos: q, vals: [], num_ok: true }
     }
     if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
@@ -1420,6 +1427,8 @@ test "two argument numeric formulas retain argument order and sign" {
     assert eval_formula("ROUNDDOWN(123,-1)", rows) == "120"
     assert eval_formula("TRUNC(-7.9)", rows) == "-7"
     assert eval_formula("QUOTIENT(7,-2)", rows) == "-3"
+    assert eval_formula("ROUNDUP(1E-5,-1)", rows) == "10"
+    assert eval_formula("1.25e+2", rows) == "125"
     assert eval_formula("SIGN(-7)", rows) == "-1"
     assert eval_formula("SQRT(-1)", rows) == "#NUM!"
     assert eval_formula("LOG10(0)", rows) == "#NUM!"

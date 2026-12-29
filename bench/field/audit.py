@@ -59,6 +59,17 @@ def probes(p,raw,body):
     t=body.text
     def has(*items):return all(v in t for v in items)
     name=p.stem
+    if name=='57893-many-merges':
+        return {'50000 two-column spans':raw.count('colspan="2"')+raw.count("colspan='2'")==50000}
+    if name=='bug65649':
+        return {'uppercase runs':bool(re.search(r'text-transform: *uppercase',raw))}
+    if name=='AverageTaxRates':
+        return {'bold style':bool(re.search(r'font-weight: *bold',raw)),
+                'middle alignment':bool(re.search(r'vertical-align: *middle',raw))}
+    if name=='WithMaster':
+        return {'30 percent baseline':'vertical-align:30%' in raw or 'vertical-align: 30%' in raw}
+    if name=='alterman_security':
+        return {'underlined runs':bool(re.search(r'text-decoration: *underline',raw))}
     if name=='HeaderFooterUnicode':return {'unicode header and footer':has('€ euro symbol','Molière')}
     if name=='PageSpecificHeadFoot':return {'odd and even headers':has('Even Page','ODD Page Header')}
     if name in ('footnotes','table_footnotes'):return {'footnote text':has('snoska')}

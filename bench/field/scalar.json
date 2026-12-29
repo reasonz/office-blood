@@ -1,0 +1,170 @@
+{
+  "D96": {
+    "function": "ABS",
+    "match": true
+  },
+  "E96": {
+    "function": "ABS",
+    "match": true
+  },
+  "F96": {
+    "function": "ABS",
+    "match": true
+  },
+  "J96": {
+    "function": "ABS",
+    "match": true
+  },
+  "D756": {
+    "function": "INT",
+    "match": true
+  },
+  "E756": {
+    "function": "INT",
+    "match": true
+  },
+  "H756": {
+    "function": "INT",
+    "match": true
+  },
+  "I756": {
+    "function": "INT",
+    "match": true
+  },
+  "L756": {
+    "function": "INT",
+    "match": true
+  },
+  "E856": {
+    "function": "LOG10",
+    "match": true
+  },
+  "F856": {
+    "function": "LOG10",
+    "match": true
+  },
+  "D932": {
+    "function": "MOD",
+    "match": true
+  },
+  "E932": {
+    "function": "MOD",
+    "match": true
+  },
+  "D1068": {
+    "function": "POWER",
+    "match": true
+  },
+  "E1068": {
+    "function": "POWER",
+    "match": true
+  },
+  "F1068": {
+    "function": "POWER",
+    "match": true
+  },
+  "D1180": {
+    "function": "ROUND",
+    "match": true
+  },
+  "E1180": {
+    "function": "ROUND",
+    "match": true
+  },
+  "F1180": {
+    "function": "ROUND",
+    "match": true
+  },
+  "G1180": {
+    "function": "ROUND",
+    "match": true
+  },
+  "H1180": {
+    "function": "ROUND",
+    "match": true
+  },
+  "I1180": {
+    "function": "ROUND",
+    "match": true
+  },
+  "O1180": {
+    "function": "ROUND",
+    "match": true
+  },
+  "D1184": {
+    "function": "ROUNDDOWN",
+    "match": true
+  },
+  "E1184": {
+    "function": "ROUNDDOWN",
+    "match": true
+  },
+  "F1184": {
+    "function": "ROUNDDOWN",
+    "match": true
+  },
+  "G1184": {
+    "function": "ROUNDDOWN",
+    "match": true
+  },
+  "D1188": {
+    "function": "ROUNDUP",
+    "match": true
+  },
+  "E1188": {
+    "function": "ROUNDUP",
+    "match": true
+  },
+  "F1188": {
+    "function": "ROUNDUP",
+    "match": true
+  },
+  "I1188": {
+    "function": "ROUNDUP",
+    "match": true
+  },
+  "D1248": {
+    "function": "SIGN",
+    "match": true
+  },
+  "F1248": {
+    "function": "SIGN",
+    "match": true
+  },
+  "G1248": {
+    "function": "SIGN",
+    "match": true
+  },
+  "J1248": {
+    "function": "SIGN",
+    "match": true
+  },
+  "D1280": {
+    "function": "SQRT",
+    "match": true
+  },
+  "E1280": {
+    "function": "SQRT",
+    "match": true
+  },
+  "F1280": {
+    "function": "SQRT",
+    "match": true
+  },
+  "G1280": {
+    "function": "SQRT",
+    "match": true
+  },
+  "D1420": {
+    "function": "TRUNC",
+    "match": true
+  },
+  "E1420": {
+    "function": "TRUNC",
+    "match": true
+  },
+  "F1420": {
+    "function": "TRUNC",
+    "match": true
+  }
+}

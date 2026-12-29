@@ -109,7 +109,7 @@ fn scan(file: str, data: [u8], index: Map<str,str>, mut errors: Vec<str>) -> boo
     let ns: Map<str,str> = Map.new()
     let changes: Vec<(str,str)> = []
     let frames: Vec<Frame> = []
-    let target = expected(file)
+    let target = index.lookup("P /${file}") ?? expected(file)
     let seen: Map<str,bool> = Map.new()
     let root = false
     let checked = false
@@ -144,7 +144,7 @@ fn scan(file: str, data: [u8], index: Map<str,str>, mut errors: Vec<str>) -> boo
                     let prefix = std.text.from_utf8_slice(token.prefix(b))?
                     let local = std.text.from_utf8_slice(token.local(b))?
                     let tag = "${ns.lookup(prefix) ?? "?"}:${local}"
-                    if tag == "x:sheet" || tag == "p:sldId" || tag == "w:comment" {
+                    if tag == "x:sheet" || tag == "p:sldId" || tag == "w:comment" || tag == "v:rect" || tag == "v:shape" {
                         let field = if tag == "x:sheet" { "sheetId" } else { "id" }
                         let ident = office_blood.attr_str(token.attr_qualified(b,if tag == "w:comment" { "w:id" } else { field }),b)
                         if !ident.is_empty() {
@@ -162,18 +162,27 @@ fn scan(file: str, data: [u8], index: Map<str,str>, mut errors: Vec<str>) -> boo
                         checked = id != "0"
                     } else {
                         let k = frames.len()-1
+                        // This profile selects the fallback branch of MC content.
+                        if k >= 2 && frames[k].tag == "mc:Fallback" && frames[k-1].tag == "mc:AlternateContent" {
+                            k -= 2
+                            frames[k].alternate = false
+                        }
                         let parent = frames[k].id.clone()
                         if parent != "0" {
                             let model = index.lookup("S ${parent}.${frames[k].state}") ?? "1"
                             let next = step(model,tag)
                             if next.0.is_empty() {
-                                if local == "AlternateContent" { frames[k].alternate = true }
+                                if tag == "mc:AlternateContent" { frames[k].alternate = true }
                                 else if (ns.lookup("!${ns.lookup(prefix) ?? "?"}") ?? "") != "skip" { errors.push("${loc} unexpected child of ${frames[k].tag}") }
                             } else {
                                 id = next.0
                                 frames[k].state = next.1
                             }
                         }
+                    }
+                    if tag == "p:extLst" && id != "0" && token.attr_qualified(b,"mod") is .Some(_) {
+                        let rules = index.lookup("A ${id}") ?? ""
+                        if !rules.contains(":mod|") { errors.push("${loc} undeclared @mod") }
                     }
                     if index.lookup("A ${id}") is .Some(rules) {
                         let attrs: Map<str,str> = Map.new()
@@ -210,6 +219,8 @@ pub fn report(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, zi
     let a = zip.Archive.from_bytes(std.sys.Fs.read(file)?)?
     let index = tables()
     let errors: Vec<str> = []
+    let types = a.bytes("[Content_Types].xml",zip.Options.default())?
+    chart_roots(types.view_of(),mut index)?
     let count: u64 = 0
     for e in zip.Archive.entries(a) {
         if errors.len() >= 50 { break }
