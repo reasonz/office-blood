@@ -44,6 +44,17 @@ fn comment_part(mut a: zip.Archive, author: str, text: str, first: u64) -> u64 f
 }
 
 pub fn review(mut a: zip.Archive, src: str, op: str, args: Vec<str>) fails { xml.Error, EditError, zip.Error, std.Malformed } {
+    if op == "accept" || op == "reject" {
+        if args.len() != 1 { fail .NotSupported { what: "expected all or p[index]" } }
+        let sp = if args[0] == "all" { Span { start: 0, end: src.len() } } else { docx_span_for(src,args[0])? }
+        let decided = decide(src[sp.start..sp.end],op == "accept")?
+        a.put("word/document.xml",std.bytes.of_str(office_blood.splice_at(src,sp.start,sp.end,decided)),.Deflated)?
+        return
+    }
+    if op == "reply" || op == "resolve" || op == "reopen" {
+        thread(mut a,op,args)?
+        return
+    }
     if op == "track" {
         if args.len() != 1 || (args[0] != "on" && args[0] != "off") { fail .NotSupported { what: "track on|off" } }
         set_tracking(mut a,args[0] == "on")?
@@ -62,11 +73,7 @@ pub fn review(mut a: zip.Archive, src: str, op: str, args: Vec<str>) fails { xml
         let id = comment_part(mut a,author,text,n)?
         change = "<w:commentRangeStart w:id=\"${id}\"/>${old}<w:commentRangeEnd w:id=\"${id}\"/><w:r><w:commentReference w:id=\"${id}\"/></w:r>"
     } else {
-        for tag in ["<w:ins","<w:del","<w:drawing","<w:object","<w:pict","<w:fld","<w:comment","<w:hyperlink","<w:bookmark"] {
-            if old.contains(tag) { fail .NotSupported { what: "revision requires plain text runs without existing annotations" } }
-        }
-        let deleted = old.replace("<w:t>","<w:delText>").replace("<w:t ","<w:delText ").replace("</w:t>","</w:delText>")
-        change = "<w:del w:id=\"${n}\" w:author=\"${author}\">${deleted}</w:del><w:ins w:id=\"${n+1}\" w:author=\"${author}\"><w:r><w:t xml:space=\"preserve\">${text}</w:t></w:r></w:ins>"
+        change = revise_runs(old,author,office_blood.join_args(args[2..]," "),n)?
     }
     let updated = office_blood.splice_at(src,sp.start+inner.start,sp.start+inner.end,change)
     a.put("word/document.xml",std.bytes.of_str(updated),.Deflated)?
@@ -76,10 +83,10 @@ fn link_review(mut a: zip.Archive, kind: str) fails { EditError, zip.Error, std.
     let opts = zip.Options.default()
     let rp = "word/_rels/document.xml.rels"
     let cp = "[Content_Types].xml"
-    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/${kind}"
+    let rel = if kind == "commentsExtended" { "http://schemas.microsoft.com/office/2011/relationships/commentsExtended" } else { "http://schemas.openxmlformats.org/officeDocument/2006/relationships/${kind}" }
     let rels: str = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>"
     if a.find(rp) is .Some(_) { rels = std.text.from_utf8(a.bytes(rp,opts)?)? }
-    if !rels.contains(rel) {
+    if !rels.contains("${rel}\"") && !rels.contains("${rel}'") {
         let rid = scan_max_id(rels,"Id=\"rId") + 1
         let r = "<Relationship Id=\"rId${rid}\" Type=\"${rel}\" Target=\"${kind}.xml\"/>"
         a.put(rp,std.bytes.of_str(append_part(rels,"</Relationships>",r)?),.Deflated)?

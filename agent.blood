@@ -251,6 +251,14 @@ pub fn dispatch(name: str, raw: str) -> mcp.Tool.Result needs { std.sys.Fs } fai
         }
         return mcp.Tool.Result.text(body)
     }
+    if name == "validate_schema" {
+        let a = decode_arg<FileArg>(raw)?
+        let report = try { office_blood.schema.report(a.file)? } catch {
+            _ => fail .Bad { message: "Cannot parse Office package for schema validation" }
+        }
+        if report.starts_with("ok ") { return mcp.Tool.Result.text(report) }
+        return mcp.Tool.Result.error(report)
+    }
     if name == "validate_document" {
         let a = decode_arg<FileArg>(raw)?
         let body = try { office_blood.query.validate_file(a.file)? } catch {
@@ -263,12 +271,12 @@ pub fn dispatch(name: str, raw: str) -> mcp.Tool.Result needs { std.sys.Fs } fai
 }
 
 /// Run the MCP stdio server until stdin closes.
-pub fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+pub fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     try {
         let catalog = mcp.Catalog.new(
             tools: [
-                mcp.Tool.new("batch_edit","Apply supported JSON batch edits in place. Use native paths or one-based /p[1].",mcp.Schema.parse(BATCH_SCHEMA)?),
-                mcp.Tool.new("revise_paragraph","Record a native DOCX tracked replacement in a plain paragraph",mcp.Schema.parse(REVIEW_SCHEMA)?),
+                mcp.Tool.new("batch_edit","Apply JSON edits including accept, reject, reply, resolve, reopen and text shape edits. Use native paths or one-based /p[1].",mcp.Schema.parse(BATCH_SCHEMA)?),
+                mcp.Tool.new("revise_paragraph","Record a native DOCX tracked text replacement in a paragraph",mcp.Schema.parse(REVIEW_SCHEMA)?),
                 mcp.Tool.new("comment_paragraph","Anchor a native Word comment to a paragraph",mcp.Schema.parse(REVIEW_SCHEMA)?),
                 mcp.Tool.new("recalculate_workbook","Recalculate supported XLSX formulas and save caches in place",mcp.Schema.parse(INFO_SCHEMA)?),
                 mcp.Tool.new("read_document", "Convert PDF to Markdown (default) or text with PDFBlood, no OCR. Read DOCX/XLSX/PPTX as text, markdown, html or Excel TSV", mcp.Schema.parse(READ_SCHEMA)?),
@@ -283,11 +291,11 @@ pub fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
                 mcp.Tool.new("dump_document", "Serialize a document to a JSONL script (one line per block/sheet/slide)", mcp.Schema.parse(DUMP_SCHEMA)?),
                 mcp.Tool.new("merge_document", "Replace {{key}} placeholders in a template using a JSON data object", mcp.Schema.parse(MERGE_SCHEMA)?),
                 mcp.Tool.new("query_elements", "Select elements with selectors and print their edit paths (docx p~/bold/tbl, xlsx cell/formula/bold/row, pptx slide/title/body)", mcp.Schema.parse(QUERY_SCHEMA)?),
-                mcp.Tool.new("validate_schema","Validate DOCX/XLSX/PPTX with optional Office 2019 Open XML SDK helper on PATH",mcp.Schema.parse(VALIDATE_SCHEMA)?),
+                mcp.Tool.new("validate_schema","Validate DOCX/XLSX/PPTX with native Open XML content models and attribute constraints",mcp.Schema.parse(VALIDATE_SCHEMA)?),
                 mcp.Tool.new("validate_document", "Structural validation: container integrity, required parts, XML well-formedness, content-type coverage", mcp.Schema.parse(VALIDATE_SCHEMA)?),
             ],
         )?
-        let session = mcp.Session.new(mcp.Session.Config.new("office-blood", "0.1.5"), catalog)?
+        let session = mcp.Session.new(mcp.Session.Config.new("office-blood", "0.1.6"), catalog)?
         let runner = mcp.stdio.Runner.new()
         while runner.next(mut session)? is .Some(event) {
             match move event {
@@ -296,12 +304,7 @@ pub fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
                     let nm = call.name
                     let raw = call.arguments_raw
                     let out = try {
-                        if nm == "validate_schema" {
-                            let arg = decode_arg<FileArg>(raw)?
-                            let report = office_blood.schema_report(arg.file)
-                            if report.starts_with("ok ") { mcp.Tool.Result.text(report) }
-                            else { mcp.Tool.Result.error(report) }
-                        } else { dispatch(nm, raw)? }
+                        dispatch(nm, raw)?
                     } catch {
                         AgentError.Bad { message } => mcp.Tool.Result.error(message)
                     }

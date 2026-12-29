@@ -1,0 +1,146 @@
+{
+  "IllustrativeCases.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "HeaderFooterUnicode.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "PageSpecificHeadFoot.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "headerPic.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "footnotes.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "endnotes.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "table_footnotes.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "deep-table-cell.docx": {
+    "native": true,
+    "officecli": null
+  },
+  "NumberingWOverrides.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "WordWithAttachments.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "VariousPictures.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "shapes-with-text.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "AverageTaxRates.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "DateFormatTests.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "ElapsedFormatTests.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "ConditionalFormattingSamples.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "ExcelPivotTableSample.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "Formatting.xlsx": {
+    "native": false,
+    "officecli": false
+  },
+  "NumberFormatTests.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "SimpleWithComments.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "123233_charts.xlsx": {
+    "native": false,
+    "officecli": false
+  },
+  "CVLKRA-KYC_Download_File_Structure_V3.1.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "TwoSheetsOneHidden.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "50846-border_colours.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "SampleShow.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "WithMaster.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "54542_cropped_bitmap.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "backgrounds.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "bar-chart.pptx": {
+    "native": false,
+    "officecli": false
+  },
+  "line-chart.pptx": {
+    "native": false,
+    "officecli": false
+  },
+  "pie-chart.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "SmartArt.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "sample_pptx_grouping_issues.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "table-with-theme.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "ae.ac.uaeu.faculty_nafaachbili_GeomLec1.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "aascu.org_hbcu_leadershipsummit_cooper_.pptx": {
+    "native": true,
+    "officecli": true
+  }
+}

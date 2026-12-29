@@ -17,9 +17,11 @@ Start the server with `office-blood mcp` over stdio. MCP returns content directl
 
 PDF is read-only. Use format `text` for plain text. Check page information for missing text layers. Report scans or protected files that cannot be extracted. No OCR or password parameter is available. Check tables and reading order against the original.
 
-## Editing and verification (source 0.1.5)
+## Editing and verification (source 0.1.6)
 
 - Work on a copy. Use `revise_paragraph` or `comment_paragraph` with `{"file":"/data/review.docx","target":"p[0]","author":"Alice","text":"Review text"}`. Use a plain paragraph for revisions. Direct `set_element` edits bypass tracking. The Word tracking flag can be set with `office-blood edit review.docx track on`.
 - Use `batch_edit` with `file` and `commands`, a JSON array encoded as a string. Use `[{"command":"set","path":"/p[1]","props":{"text":"First paragraph"}}]` for the first Word paragraph. OfficeCLI slash paths are one-based, native indexes zero-based. Use `/Sheet1/A1` for a named worksheet.
 - After editing formula inputs, call `recalculate_workbook` with `file`. If evaluation fails, report that caches were not refreshed. Do not claim Excel parity.
-- Use `validate_document` for built-in structural checks and `validate_schema` for Microsoft SDK validation (Office 2019). The latter needs office-blood-schema on the server PATH. Report missing helpers separately from schema errors.
+- Use `validate_document` for built-in structural checks and `validate_schema` for native schema checks. Report unsupported extensions and validation errors separately.
+- The native schema validator runs in the same process and requires no helper. Its checks are documented in tools/openxml.
+- For Word text changes, use accept or reject with a paragraph or all. For comment threads use reply, resolve or reopen with the comment ID. Through batch_edit use command reply, path equal to the string ID, and props.author and props.text. Never accept or reject changes without the user's instruction.

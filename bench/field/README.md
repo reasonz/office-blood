@@ -4,7 +4,7 @@
 
 36 份公开样本来自 Apache POI，三类各 12 份，包含课程与会议演示、税率表、多工作表业务文件、专项回归样本和深度压力测试。样本针对功能覆盖及旧版已知问题挑选，结果不能外推到所有文档。仓库仅保留清单、脚本与[逐文件计数](results.json)。
 
-| Check / 检查项 | 0.1.3 | 0.1.4 source | OfficeCLI 1.0.169 |
+| Check / 检查项 | 0.1.3 | 0.1.6 source | OfficeCLI 1.0.169 |
 | --- | ---: | ---: | ---: |
 | Nonempty HTML / 非空 HTML | 36/36 | 36/36 | 35/36 |
 | DOCX literals / 文本片段 (11 files) | 225/241 | 241/241 | 241/241 |
@@ -31,4 +31,17 @@ python3 bench/field/render.py /path/to/0.1.3/office-blood base013
 python3 bench/field/render.py ./office-blood main
 python3 bench/field/render.py /path/to/officecli officecli
 python3 bench/field/audit.py base013 main officecli
+~~~
+
+## Native schema checks / 原生架构校验
+
+[Targeted cases](../results/schema.json) include three controls and four single-fault mutations per format on copies of the controls. Both CLIs accepted all three controls and rejected all twelve mutations. The cases cover missing attributes, invalid values, misplaced and unknown children and repeated elements. See [the generator and comparison script](../schema.py).
+
+[外部样本结果](schema-results.json)中，双方有明确结论的 35 份文件全部一致，31 份通过，4 份报告问题。另 1 份深层表格的 Blood 校验通过，对照程序在 45 秒内未返回有效结论。空值表示无结论。此数据衡量判断是否一致，不能视作准确率。该样本集用于排查和修复差异，并非独立盲测。
+
+On the [external set](schema-results.json), the tools agreed on all 35 comparable verdicts, with 31 accepted and 4 flagged. For deep-table-cell.docx the native validator accepted the package and the reference did not deliver a verdict within 45 seconds. Null indicates no verdict. This suite informed fixes for directory entries, extension namespaces, fragment links and numeric bounds. Agreement on this development set does not measure general accuracy. The [native profile](../../tools/openxml) does not implement every semantic rule.
+
+~~~sh
+python3 bench/schema.py ./office-blood /path/to/officecli
+python3 bench/field/validate.py ./office-blood /path/to/officecli
 ~~~

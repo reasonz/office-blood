@@ -1,6 +1,6 @@
-# office-blood 0.1.4 · Benchmark record / 评测记录
+# office-blood 0.1.6 · Benchmark record / 评测记录
 
-Apple M4 · macOS 27.2.1 arm64 · 2026-12-30 · [Raw samples / 原始记录](main-0.1.4-macos-arm64.jsonl)
+Apple M4 · macOS 27.2.1 arm64 · 2026-12-30 · [Raw samples / 原始记录](main-0.1.6-macos-arm64.jsonl)
 
 The main source build includes PDFBlood. Both tools ran locally on the same host. Sizes exclude system libraries.
 
@@ -8,7 +8,7 @@ The main source build includes PDFBlood. Both tools ran locally on the same host
 
 | Executable | Bytes | SHA-256 |
 | --- | ---: | --- |
-| office-blood 0.1.4 | 3,679,873 | c81d5b2c5846b768927d6f0abe1ddb122c2c370d63f319f73e9a405089750bd1 |
+| office-blood 0.1.6 | 4,885,913 | 8d40e110e8ada8a9a81065950fac95d6218b2f62ec7a32dbf295da31121f2757 |
 | OfficeCLI 1.0.169 | 34,028,640 | 5fe01601bef2292b47aae2e0326c5426edc1353184c82dabf22560a010edaed6 |
 
 ## Latency / 延迟
@@ -19,12 +19,12 @@ All pairs are **office-blood / OfficeCLI** in milliseconds. First use is a singl
 
 | Task | First / 首次 | P50 | P95 | Ratio / 倍数 |
 | --- | ---: | ---: | ---: | ---: |
-| DOCX text · 5 paragraphs | 4.56 / 632.83 | 4.10 / 137.78 | 4.41 / 143.93 | 33.6× |
-| DOCX text · 5,001 paragraphs | 10.55 / 865.86 | 10.04 / 160.00 | 10.59 / 206.42 | 15.9× |
-| XLSX values · 20,010 cells | 19.61 / 884.54 | 14.98 / 155.43 | 15.35 / 168.66 | 10.4× |
-| PPTX text · 100 slides | 8.51 / 548.67 | 4.17 / 139.40 | 4.69 / 147.24 | 33.4× |
-| DOCX to HTML · 5 paragraphs | 7.14 / 828.24 | 4.21 / 147.99 | 4.61 / 154.38 | 35.2× |
-| Replace first paragraph and save · 5 paragraphs | 18.80 / 1180.53 | 12.52 / 484.74 | 13.85 / 509.11 | 38.7× |
+| DOCX text · 5 paragraphs | 4.26 / 635.60 | 3.96 / 139.10 | 4.24 / 142.06 | 35.2× |
+| DOCX text · 5,001 paragraphs | 11.53 / 878.12 | 10.68 / 163.64 | 11.04 / 206.40 | 15.3× |
+| XLSX values · 20,010 cells | 23.84 / 889.49 | 15.40 / 154.87 | 15.92 / 185.91 | 10.1× |
+| PPTX text · 100 slides | 5.86 / 671.19 | 4.27 / 142.73 | 4.68 / 146.73 | 33.4× |
+| DOCX to HTML · 5 paragraphs | 4.23 / 982.26 | 4.23 / 146.28 | 4.51 / 154.98 | 34.6× |
+| Replace first paragraph and save · 5 paragraphs | 14.80 / 1198.84 | 11.11 / 481.74 | 12.11 / 500.96 | 43.3× |
 
 Each invocation starts a new CLI process. The tools alternate order and reuse separate copies of the same input. OfficeCLI may keep a resident process. The timer includes process startup and output to a temporary file. It excludes copying, verification and final resident shutdown. Edits change the text each round with OFFICECLI_RESIDENT_FLUSH=each. The test verifies the saved ZIP and all five paragraphs after every edit.
 
@@ -49,3 +49,13 @@ python3 bench/integration/check.py /path/to/office-blood /path/to/officecli
 The JSONL header identifies the platform, reference version and both binaries. Each subsequent array records task, round (0 is first use), tool (0 is office-blood), elapsed milliseconds, output bytes, output SHA-256 and input SHA-256. Edit output is the saved paragraph text.
 
 JSONL 首行记录平台、对照版本及二进制信息。后续每行依次为任务、轮次（0 为首次）、工具（0 为 office-blood）、毫秒、输出字节、输出 SHA-256 和原始输入 SHA-256。编辑输出取落盘后的段落文本。
+
+## Schema checks / 架构校验
+
+- [Controls and mutations / 正常与单项错误样本](schema.json)
+- [External verdicts and methodology / 外部样本判断及方法](../field/README.md)
+- [Earlier build / 0.1.4 历史基线](0.1.4.md)
+
+~~~sh
+python3 bench/schema.py /path/to/office-blood /path/to/officecli
+~~~

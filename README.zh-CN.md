@@ -2,26 +2,26 @@
 
 [English](README.md) · 简体中文
 
-使用 [Blood](https://github.com/anomalyco/blood) 编写的命令行工具和 stdio MCP 服务端，用于处理 DOCX、XLSX 和 PPTX 文件。程序直接读写 Office Open XML 文档包，运行时无需安装 Microsoft Office 或 LibreOffice。 内嵌 [PDFBlood](vendor/pdfblood)，可将带文本层的 PDF 转成 Markdown 或纯文本。
+使用 [Blood](https://github.com/anomalyco/blood) 编写的命令行工具和 stdio MCP 服务端，用于处理 DOCX、XLSX 和 PPTX 文件。程序直接读写 Office Open XML 文档包，运行时无需安装 Microsoft Office 或 LibreOffice。内嵌 [PDFBlood](vendor/pdfblood)，可将带文本层的 PDF 转成 Markdown 或纯文本。
 
 本项目独立开发，部分集成测试使用 [OfficeCLI](https://github.com/iOfficeAI/OfficeCLI) 作为对照。两者的命令、选择器和输出格式存在差异。
 
 ## 体积、性能与输出效果
 
-**0.1.4 源码构建版为 3.68 MB**（macOS arm64，含 PDFBlood），OfficeCLI 1.0.169 为 34.03 MB。此前的 [0.1.3](bench/results/README.md) 为 1.22 MB。以下测试仅涵盖 Office 命令。
+**0.1.6 源码构建版为 4.89 MB**（macOS arm64，含 PDFBlood 和原生架构表），OfficeCLI 1.0.169 为 34.03 MB。此前的 [0.1.3](bench/results/README.md) 为 1.22 MB。以下测试仅涵盖 Office 命令。 [0.1.4 基线](bench/results/0.1.4.md)
 
 ### 命令耗时
 
 测试环境为 Apple M4、macOS 27.2.1。每款工具先在独立副本上运行一次，再对同一路径运行 20 次。下表取后 20 次的中位数。每次调用均启动新的 CLI 进程，允许 OfficeCLI 复用常驻进程。
 
-| 测试任务 | office-blood 0.1.4 | OfficeCLI 1.0.169 | 加速倍数 |
+| 测试任务 | office-blood 0.1.6 | OfficeCLI 1.0.169 | 加速倍数 |
 | --- | ---: | ---: | ---: |
-| DOCX 文本 · 5 段 | 4.10 ms | 137.78 ms | 33.6× |
-| DOCX 文本 · 5,001 段 | 10.04 ms | 160.00 ms | 15.9× |
-| XLSX 取值 · 20,010 格 | 14.98 ms | 155.43 ms | 10.4× |
-| PPTX 文本 · 100 页 | 4.17 ms | 139.40 ms | 33.4× |
-| DOCX 转 HTML · 5 段 | 4.21 ms | 147.99 ms | 35.2× |
-| 替换首段并写盘 · 5 段 | 12.52 ms | 484.74 ms | 38.7× |
+| DOCX 文本 · 5 段 | 3.96 ms | 139.10 ms | 35.2× |
+| DOCX 文本 · 5,001 段 | 10.68 ms | 163.64 ms | 15.3× |
+| XLSX 取值 · 20,010 格 | 15.40 ms | 154.87 ms | 10.1× |
+| PPTX 文本 · 100 页 | 4.27 ms | 142.73 ms | 33.4× |
+| DOCX 转 HTML · 5 段 | 4.23 ms | 146.28 ms | 34.6× |
+| 替换首段并写盘 · 5 段 | 11.11 ms | 481.74 ms | 43.3× |
 
 双方使用相同的源文件，输出格式有所不同。HTML 一项仅计生成耗时，不含浏览器绘制。编辑耗时包含写盘。[首次耗时、P95、原始数据与复测方法](bench/results/main.md)
 
@@ -116,7 +116,7 @@ UTF-8 XML 以 JSON 字符串存储，二进制数据以 Base64 存储。重新�
 
 ### 批量编辑、Word 审阅与公式重算
 
-0.1.5 源码版新增以下命令。请在副本上操作，它们直接修改文件。上方的性能与体积数字来自 0.1.4。
+以下命令使用 0.1.6 源码构建版。编辑会直接修改文件，请使用副本。
 
 ~~~sh
 cp real.docx review.docx
@@ -130,19 +130,30 @@ cp formula.xlsx calculations.xlsx
 ./office-blood recalc calculations.xlsx
 ~~~
 
-- `batch` 保留逐行脚本，也接受 `--input commands.json`、`--commands` 或标准输入。支持部分 OfficeCLI JSON 命令，包含 Word 的 `set/add/remove/move/swap`、Excel 的 `set/remove`、幻灯片标题 `set`。`/p[1]`、`/slide[1]/title` 从 1 开始，原生 `p[0]`、`slide[0].title` 从 0 开始。单元格使用 `/工作表名/A1` 或 `A1` 加数字 `sheet`。一个命令失败即放弃此次批处理。暂不支持任意形状或样式属性。
-- `track` 设置 Word 后续交互编辑的修订开关。CLI 的 `set` 始终直接替换。`revise` 写入原生删除和插入记录，适用于非空普通段落，已有修订、书签、批注、超链接或图片时请先处理这些对象。`comment` 写入段落范围的原生批注。未实现回复、解决批注或批量接受修订。
-- Word 预览增加段落样式继承、对齐、罗马编号和下级编号重置。自定义多级编号模板及复杂版式仍有限制。
-- `recalc` 忽略已有缓存并按依赖关系刷新受支持的普通公式，保留公式和无关部件。支持算术、跨表引用和部分函数。检测到循环或无法求值时不写盘。共享公式、数组公式、外部工作簿和完整 Excel 语义不在支持范围内。读取和普通编辑仍沿用原有缓存。
-- MCP 新增 `batch_edit`（`commands` 为 JSON 数组字符串）、`revise_paragraph`、`comment_paragraph`（均传 `file,target,author,text`）、`recalculate_workbook` 和 `validate_schema`（传 `file`）。
+- `batch` 保留逐行脚本，也接受 `--input commands.json`、`--commands` 或标准输入。支持部分 OfficeCLI JSON 命令，包含 Word 的 `set/add/remove/move/swap`、Excel 的 `set/remove`、幻灯片标题 `set`。`/p[1]`、`/slide[1]/title` 从 1 开始，原生 `p[0]`、`slide[0].title` 从 0 开始。单元格使用 `/工作表名/A1` 或 `A1` 加数字 `sheet`。一个命令失败即放弃此次批处理。支持段落加粗、PPT 文本形状新增、文字和加粗修改及删除。形状按 XML 中 p:sp 的顺序计数。尚未兼容所有 OfficeCLI 命令或属性。
+- `track` 设置 Word 交互编辑的修订开关。`set` 直接替换，`revise` 写入文本修订并保留分离的图片和书签。`accept` 和 `reject` 接受段落路径或 `all`，仅处理主文档文本修订。复杂嵌套修订、域和混合图文片段仍有限制。`comment` 创建段落批注，`reply`、`resolve`、`reopen` 使用 `word/comments.xml` 中的批注 ID。
+- Word 预览支持继承样式、罗马编号、混合多级占位符（如 `%1.%2`）和部分编号重启规则。
+- `recalc` 忽略已有缓存并按依赖关系刷新受支持的普通公式，保留公式和无关部件。支持算术、跨表引用和部分函数。检测到循环或无法求值时不写盘。支持常规 A1 共享公式的相对与绝对引用，并增加 SUMSQ、DEVSQ、VAR、VARP、STDEV、STDEVP。数组公式、外部工作簿和完整 Excel 语义不在支持范围内。读取和普通编辑仍沿用原有缓存。COUNTIF、SUMIF、AVERAGEIF 支持显式矩形区域和简单条件，不支持通配符。
+- MCP 提供 `batch_edit`（`commands` 为 JSON 数组字符串）、`revise_paragraph`、`comment_paragraph`（均传 `file,target,author,text`）、`recalculate_workbook` 和 `validate_schema`（传 `file`）。
+
+~~~sh
+./office-blood edit review.docx accept 'p[1]'
+./office-blood raw review.docx word/comments.xml
+# 将 10 替换为上方显示的批注 ID。
+./office-blood edit review.docx reply 10 Alice 'Checked'
+./office-blood edit review.docx resolve 10
+./office-blood edit review.docx reopen 10
+cp real.pptx slides.pptx
+./office-blood batch slides.pptx --commands '[{"command":"add","parent":"/slide[1]","type":"shape","props":{"text":"Summary","x":"2cm","y":"3cm","bold":true}}]'
+~~~
 
 ### Open XML 架构校验
 
-默认 `validate` 继续执行内置结构检查。`--schema` 使用可选的微软 Open XML SDK 3.3.0，按 Office 2019 目标执行架构和语义检查，输出错误、部件路径及 XPath。需要 .NET 8 SDK 构建辅助程序和 .NET 8 运行时。辅助程序不可用会返回错误。校验范围由 SDK 的版本和规则决定，不能保证所有扩展和应用行为一致。
+`validate` 检查文档包结构，`validate --schema` 和 MCP `validate_schema` 进一步使用 Blood 原生校验器检查子元素顺序、必填属性、部分类型、重复 ID 和内部关系目标。架构数据随可执行文件分发，运行时无需 .NET、Python 或网络。诊断包含部件路径与字节位置。
+
+[专项测试](bench/results/schema.json)中，两款工具均接受 3 份对照文件，并拒绝 12 份各含一处错误的文件。此结果不能推导出完整架构兼容性。当前未覆盖所有版本、扩展、取值约束和应用语义，详见[规则来源与限制](tools/openxml)及[外部文档对照](bench/field)。同一开发样本集中，双方均给出结论的 35 份外部文档有 31 份通过、4 份报错。另 1 份深层表格仅原生工具在 45 秒内给出结论。
 
 ~~~sh
-dotnet publish tools/schema -c Release -o dist/schema
-export PATH="$PWD/dist/schema:$PATH"
 ./office-blood validate review.docx --schema
 python3 bench/review.py ./office-blood --schema
 ~~~
@@ -197,3 +208,5 @@ HTML 用于预览。支持部分页眉页脚、脚注、批注、组合变换及
 [Apache License 2.0](LICENSE)
 
 分发二进制时请附带[PDFBlood MIT license](vendor/pdfblood/LICENSE) · [Third-party notices](vendor/pdfblood/THIRD_PARTY.md)
+
+[Open XML schema metadata · MIT](tools/openxml/LICENSE)

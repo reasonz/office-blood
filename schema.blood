@@ -1,0 +1,226 @@
+namespace office_blood.schema
+
+// The compiled child automata use type ids, not local names alone. The
+// same tag can have different content models under different parents.
+fn tables() -> Map<str,str> {
+    let index: Map<str,str> = Map.new()
+    for line in RULES.lines() {
+        let space = line.find_from(" ",2) ?? line.len()
+        if space < line.len() { index.insert(line[..space].clone(),line[space+1..].clone()) }
+    }
+    index
+}
+
+fn valid(v: str, kind: str) -> bool {
+    if kind.contains("~") {
+        let pieces = kind.split("~")
+        if !valid(v,pieces[0]) { return false }
+        let n = std.num.parse_i64(v) ?? 0
+        for i in 1..pieces.len() {
+            let limit = std.num.parse_i64(pieces[i][1..]) ?? 0
+            if pieces[i].starts_with(">") && n < limit { return false }
+            if pieces[i].starts_with("<") && n > limit { return false }
+        }
+        return true
+    }
+    if kind.starts_with("=") { return ",${kind[1..]},".contains(",${v},") && !v.contains(",") }
+    if kind == "T" || kind == "O" {
+        return v == "true" || v == "false" || v == "0" || v == "1" || (kind == "O" && (v == "on" || v == "off"))
+    }
+    if kind == "D" { return (try std.num.parse_f64(v)).ok() is .Some(_) }
+    if kind == "I" || kind == "L" {
+        let .Some(n) = (try std.num.parse_i64(v)).ok() else { return false }
+        return kind == "L" || (n >= -2147483648 && n <= 2147483647)
+    }
+    if kind == "-" { return true }
+    let n = std.num.parse_u64(v) ?? std.u64.MAX
+    if kind == "B" { return n <= 255 }
+    if kind == "H" { return n <= 65535 }
+    n <= 4294967295
+}
+
+fn attributes(rules: str, attrs: Map<str,str>, path: str, mut errors: Vec<str>) {
+    for rule in rules.split(" ") {
+        let bar = rule.find_from("|",0) ?? rule.len()
+        if bar == rule.len() { continue }
+        let key = rule[..bar].clone()
+        let required = rule.ends_with("!")
+        let stop = if required { rule.len()-1 } else { rule.len() }
+        if attrs.lookup(key) is .Some(v) {
+            if !valid(v,rule[bar+1..stop]) { errors.push("${path} invalid @${key}") }
+        } else if required { errors.push("${path} missing @${key}") }
+    }
+}
+
+struct Frame {
+    tag: str
+    id: str
+    state: str
+    level: u64
+    alternate: bool
+}
+
+fn expected(file: str) -> str {
+    if file == "word/document.xml" { "w:document" }
+    else if file == "word/styles.xml" { "w:styles" }
+    else if file == "word/comments.xml" { "w:comments" }
+    else if file == "word/settings.xml" { "w:settings" }
+    else if file == "word/numbering.xml" { "w:numbering" }
+    else if file == "xl/workbook.xml" { "x:workbook" }
+    else if file.starts_with("xl/worksheets/") { "x:worksheet" }
+    else if file == "xl/styles.xml" { "x:styleSheet" }
+    else if file == "xl/sharedStrings.xml" { "x:sst" }
+    else if file == "ppt/presentation.xml" { "p:presentation" }
+    else if file.starts_with("ppt/slides/") { "p:sld" }
+    else if file.starts_with("ppt/slideMasters/") { "p:sldMaster" }
+    else if file.starts_with("ppt/slideLayouts/") { "p:sldLayout" }
+    else { "" }
+}
+
+fn step(model: str, tag: str) -> (str,str) {
+    let exact = model.find_from(" ${tag}|",0) ?? std.u64.MAX
+    let i = if exact == std.u64.MAX { model.find_from(" *|",0) ?? std.u64.MAX } else { exact }
+    if i == std.u64.MAX { return ("","") }
+    let end = model.find_from(" ",i+1) ?? model.len()
+    let pieces = model[i+1..end].clone().split("|")
+    (pieces[1].clone(),pieces[2].clone())
+}
+
+fn scan(file: str, data: [u8], index: Map<str,str>, mut errors: Vec<str>) -> bool fails { xml.Error, std.Malformed } {
+    let s = xml.Scanner.new()
+    s.push(data)
+    s.finish()
+    let ns: Map<str,str> = Map.new()
+    let changes: Vec<(str,str)> = []
+    let frames: Vec<Frame> = []
+    let target = expected(file)
+    let seen: Map<str,bool> = Map.new()
+    let root = false
+    let checked = false
+    loop {
+        if errors.len() >= 50 { break }
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if token.kind is .StartTag | .EmptyTag {
+                    let level = changes.len()
+                    let it = token.attrs(b)
+                    while it.next(b) is .Some(a) {
+                        let q = std.text.from_utf8_slice(a.qualified(b))?
+                        if q == "xmlns" || q.starts_with("xmlns:") {
+                            let key = if q == "xmlns" { "" } else { q[6..].clone() }
+                            changes.push((key.clone(),ns.lookup(key) ?? "?"))
+                            ns.insert(key,index.lookup("N ${a.value(b)}") ?? "?")
+                        }
+                    }
+                    if token.attr(b,"Ignorable") is .Some(ignore) {
+                        let mc = std.text.from_utf8_slice(ignore.prefix(b))?
+                        if (ns.lookup(mc) ?? "") == "mc" {
+                            for name in ignore.value(b).split(" ") {
+                                let group = ns.lookup(name) ?? "?"
+                                if group == "w" || group == "x" || group == "p" || group == "a" || group == "r" { continue }
+                                let flag = "!${group}"
+                                changes.push((flag.clone(),ns.lookup(flag) ?? "?"))
+                                ns.insert(flag,"skip")
+                            }
+                        }
+                    }
+                    let prefix = std.text.from_utf8_slice(token.prefix(b))?
+                    let local = std.text.from_utf8_slice(token.local(b))?
+                    let tag = "${ns.lookup(prefix) ?? "?"}:${local}"
+                    if tag == "x:sheet" || tag == "p:sldId" || tag == "w:comment" {
+                        let field = if tag == "x:sheet" { "sheetId" } else { "id" }
+                        let ident = office_blood.attr_str(token.attr_qualified(b,if tag == "w:comment" { "w:id" } else { field }),b)
+                        if !ident.is_empty() {
+                            if seen.contains("${tag}/${ident}") { errors.push("${file} duplicate ${tag} ID ${ident}") }
+                            seen.insert("${tag}/${ident}",true)
+                        }
+                    }
+                    let id: str = "0"
+                    let loc = "${file}@${token.start} /${tag}"
+                    if frames.is_empty() {
+                        if root { errors.push("${loc} multiple roots") }
+                        root = true
+                        if !target.is_empty() && tag != target { errors.push("${loc} expected ${target}") }
+                        id = index.lookup("R ${tag}") ?? "0"
+                        checked = id != "0"
+                    } else {
+                        let k = frames.len()-1
+                        let parent = frames[k].id.clone()
+                        if parent != "0" {
+                            let model = index.lookup("S ${parent}.${frames[k].state}") ?? "1"
+                            let next = step(model,tag)
+                            if next.0.is_empty() {
+                                if local == "AlternateContent" { frames[k].alternate = true }
+                                else if (ns.lookup("!${ns.lookup(prefix) ?? "?"}") ?? "") != "skip" { errors.push("${loc} unexpected child of ${frames[k].tag}") }
+                            } else {
+                                id = next.0
+                                frames[k].state = next.1
+                            }
+                        }
+                    }
+                    if index.lookup("A ${id}") is .Some(rules) {
+                        let attrs: Map<str,str> = Map.new()
+                        let items = token.attrs(b)
+                        while items.next(b) is .Some(a) {
+                            let p = std.text.from_utf8_slice(a.prefix(b))?
+                            let key = if p.is_empty() { "" } else { ns.lookup(p) ?? "?" }
+                            attrs.insert("${key}:${std.text.from_utf8_slice(a.local(b))?}",a.value(b))
+                        }
+                        attributes(rules,attrs,loc,mut errors)
+                    }
+                    frames.push(Frame { tag: tag, id: id, state: "0", level: level, alternate: false })
+                }
+                if token.kind is .EndTag | .EmptyTag {
+                    let .Some(f) = (try frames.pop()).ok() else { errors.push("${file} unmatched end tag"); break }
+                    let model = index.lookup("S ${f.id}.${f.state}") ?? "1"
+                    if model.starts_with("0") && !f.alternate { errors.push("${file}@${token.start} /${f.tag} missing required child") }
+                    while changes.len() > f.level {
+                        let .Some(pair) = (try changes.pop()).ok() else { break }
+                        ns.insert(pair.0,pair.1)
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    if !root { errors.push("${file} missing root") }
+    checked
+}
+
+pub fn report(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, xml.Error, std.Malformed } {
+    let structure = office_blood.query.validate_file(file)?
+    if !structure.starts_with("ok") { return "ERROR ${structure}" }
+    let a = zip.Archive.from_bytes(std.sys.Fs.read(file)?)?
+    let index = tables()
+    let errors: Vec<str> = []
+    let count: u64 = 0
+    for e in zip.Archive.entries(a) {
+        if errors.len() >= 50 { break }
+        if e.path.ends_with(".rels") {
+            let rels = a.bytes(e.path,zip.Options.default())?
+            relationships(a,e.path,rels.view_of(),mut errors)?
+        }
+        if e.path.ends_with(".xml") && (e.path.starts_with("word/") || e.path.starts_with("xl/") || e.path.starts_with("ppt/")) {
+            let bytes = a.bytes(e.path,zip.Options.default())?
+            if scan(e.path,bytes.view_of(),index,mut errors)? { count += 1 }
+        }
+    }
+    if count == 0 { errors.push("no supported Office part roots") }
+    if errors.is_empty() { return "ok native schema: ${count} parts\n" }
+    let out: str = ""
+    for problem in errors { out.push("ERROR ${problem}\n") }
+    out
+}
+
+test "schema resolves namespace aliases and checks attribute values" {
+    let index = tables()
+    let errors: Vec<str> = []
+    let doc = r#"<d:document xmlns:d="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><d:body><d:p/></d:body></d:document>"#
+    assert scan("word/document.xml",std.bytes.of_str(doc),index,mut errors)?
+    assert errors.is_empty()
+    let bad = doc.replace("<d:p/>","<d:bogus/>")
+    assert scan("word/document.xml",std.bytes.of_str(bad),index,mut errors)?
+    assert errors.len() == 1
+    assert !valid("256","B") && !valid("no","T")
+}

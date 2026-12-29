@@ -1,0 +1,77 @@
+{
+  "control-docx": {
+    "expected_valid": true,
+    "native_valid": true,
+    "officecli_valid": true
+  },
+  "control-xlsx": {
+    "expected_valid": true,
+    "native_valid": true,
+    "officecli_valid": true
+  },
+  "control-pptx": {
+    "expected_valid": true,
+    "native_valid": true,
+    "officecli_valid": true
+  },
+  "unknown-child": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
+  "missing-style-value": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
+  "duplicate-body": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
+  "run-under-body": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
+  "missing-sheet-name": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
+  "invalid-sheet-id": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
+  "invalid-state": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
+  "unknown-workbook-child": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
+  "missing-shape-id": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
+  "missing-shape-name": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
+  "bad-slide-order": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
+  "invalid-boolean": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  }
+}

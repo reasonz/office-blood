@@ -1,0 +1,89 @@
+namespace office_blood.edit
+
+fn para_id(src: str, seed: u64) -> str fails { EditError } {
+    for i in 0..100000 {
+        let n = 10000000 + ((seed % 90000000 + i) % 90000000)
+        let key = "${n}"
+        if !src.contains(key) { return key }
+    }
+    fail .NotSupported { what: "no unused paragraph id" }
+}
+
+// Word links the extension to the last paragraph in the comment.
+fn thread(mut a: zip.Archive, op: str, args: Vec<str>) fails { EditError, xml.Error, zip.Error, std.Malformed } {
+    if args.is_empty() || (op == "reply" && args.len() < 3) { fail .NotSupported { what: "expected comment id (and author and text for reply)" } }
+    let opts = zip.Options.default()
+    let cp = "word/comments.xml"
+    let ep = "word/commentsExtended.xml"
+    let comments = std.text.from_utf8(a.bytes(cp,opts)?)?
+    let ext: str = "<w15:commentsEx xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\"></w15:commentsEx>"
+    if a.find(ep) is .Some(_) { ext = std.text.from_utf8(a.bytes(ep,opts)?)? }
+    let s = xml.Scanner.new()
+    s.push(std.bytes.of_str(comments))
+    s.finish()
+    let active = false
+    let pos: u64 = 0
+    let key: str = ""
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if token.named(b,"comment") {
+                    active = token.kind is .StartTag && office_blood.attr_str(token.attr(b,"id"),b) == args[0]
+                } else if active && token.named(b,"p") && token.kind is .StartTag | .EmptyTag {
+                    pos = token.name_end
+                    key = office_blood.attr_str(token.attr(b,"paraId"),b)
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    if pos == 0 { fail .BadPath { path: args[0].clone() } }
+    let seed = std.num.parse_u64(args[0]) ?? 0
+    let w14 = "http://schemas.microsoft.com/office/word/2010/wordml"
+    if key.is_empty() {
+        key = para_id(comments,seed)?
+        comments = office_blood.splice_at(comments,pos,pos," xmlns:w14=\"${w14}\" w14:paraId=\"${key}\"")
+    }
+    let scan = xml.Scanner.new()
+    scan.push(std.bytes.of_str(ext))
+    scan.finish()
+    let found = false
+    loop {
+        match scan.next()? {
+            .Token { token } => {
+                let b = scan.buffer()
+                if token.named(b,"commentEx") && token.kind is .StartTag | .EmptyTag {
+                    if office_blood.attr_str(token.attr(b,"paraId"),b) != key { continue }
+                    found = true
+                    if op == "reply" { break }
+                    let value = if op == "resolve" { "1" } else { "0" }
+                    if token.attr(b,"done") is .Some(at) {
+                        ext = office_blood.splice_at(ext,at.value_start,at.value_end,value)
+                    } else {
+                        ext = office_blood.splice_at(ext,token.name_end,token.name_end," w15:done=\"${value}\"")
+                    }
+                    break
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    let parent = office_blood.xml_esc_attr(key)
+    if !found {
+        let value = if op == "resolve" { "1" } else { "0" }
+        ext = append_part(ext,"</w15:commentsEx>","<w15:commentEx w15:paraId=\"${parent}\" w15:done=\"${value}\"/>")?
+    }
+    if op == "reply" {
+        let id = scan_max_id(comments,"w:id=\"") + 1
+        let child = para_id(comments,id)?
+        let author = office_blood.xml_esc_attr(args[1])
+        let text = office_blood.xml_esc_text(office_blood.join_args(args[2..]," "))
+        let reply = "<w:comment w:id=\"${id}\" w:author=\"${author}\"><w:p xmlns:w14=\"${w14}\" w14:paraId=\"${child}\"><w:r><w:t xml:space=\"preserve\">${text}</w:t></w:r></w:p></w:comment>"
+        comments = append_part(comments,"</w:comments>",reply)?
+        ext = append_part(ext,"</w15:commentsEx>","<w15:commentEx w15:paraId=\"${child}\" w15:paraIdParent=\"${parent}\" w15:done=\"0\"/>")?
+    }
+    link_review(mut a,"commentsExtended")?
+    a.put(cp,std.bytes.of_str(comments),.Deflated)?
+    a.put(ep,std.bytes.of_str(ext),.Deflated)?
+}

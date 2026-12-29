@@ -1,0 +1,56 @@
+namespace office_blood.xlsx
+
+// Translate A1 references outside string literals and quoted sheet names.
+// Mixed references retain their fixed row or column.
+fn relocated(src: str, dx: i64, dy: i64) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    let quote: u32 = 0
+    while i < src.len() {
+        let ch = fe_char_at(src,i)
+        let begin = i
+        if quote != 0 || ch == 34 || ch == 39 {
+            if quote == 0 { quote = ch } else if ch == quote { quote = 0 }
+            i = fe_advance(src,i)
+            out.push(src[begin..i])
+            continue
+        }
+        if ch == 91 || ch == 93 { return "#REF!" }
+        let fixed_x = ch == 36
+        if fixed_x { i += 1 }
+        let letters = i
+        while fe_char_at(src,i) >= 65 && fe_char_at(src,i) <= 90 { i += 1 }
+        let end = i
+        let fixed_y = fe_char_at(src,i) == 36
+        if fixed_y { i += 1 }
+        let digits = i
+        while fe_char_at(src,i) >= 48 && fe_char_at(src,i) <= 57 { i += 1 }
+        if i == begin { i = fe_advance(src,i); out.push(src[begin..i]); continue }
+        let next = fe_char_at(src,i)
+        if letters == end || end-letters > 3 || digits == i || next == 40 || next == 33 || next == 95 {
+            out.push(src[begin..i])
+            continue
+        }
+        let x = ref_col(src[letters..end]).to_i64() + (if fixed_x { 0 } else { dx })
+        let y = ref_row(src[digits..i]).to_i64() + (if fixed_y { 0 } else { dy })
+        if x < 0 || y < 0 || x >= 16384 || y >= 1048576 { return "#REF!" }
+        if fixed_x { out.push("$") }
+        out.push(col_letters(x.to_u64()))
+        if fixed_y { out.push("$") }
+        out.push("${y+1}")
+    }
+    out
+}
+
+test "shared formula relocation respects absolute references and quotes" {
+    assert relocated("SUM(A1:B2)+$$C3+D$$4+$$E$$5",1,2) == "SUM(B3:C4)+$$C5+E$$4+$$E$$5"
+    assert relocated("'A1'!B3+LOG10(C4)",0,1) == "'A1'!B4+LOG10(C5)"
+}
+
+test "statistical formulas" {
+    let rows: Vec<Vec<Cell>> = []
+    assert eval_formula("STDEV(1,2,3)",rows) == "1"
+    assert eval_formula("SUMSQ(3,4)",rows) == "25"
+    assert eval_formula("VARP(1,3)",rows) == "1"
+    assert eval_formula("DEVSQ(1,2,3)",rows) == "2"
+}

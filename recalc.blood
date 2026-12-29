@@ -9,9 +9,10 @@ fn cache_xml(src: str, sheet: office_blood.xlsx.Sheet) -> str fails { EditError,
     for cell in spans.0 {
         let part = src[cell.start..cell.end].clone()
         if !part.contains("<f>") && !part.contains("<f ") && !part.contains("<f/") { continue }
+        let shared = part.contains("t=\"shared\"") || part.contains("t='shared'")
         let r = office_blood.xlsx.ref_row(cell.r)
         let c = office_blood.xlsx.ref_col(cell.r)
-        if cell.r.is_empty() || r >= sheet.rows.len() || c >= sheet.rows[r].len() || !part.contains("<f>") {
+        if cell.r.is_empty() || r >= sheet.rows.len() || c >= sheet.rows[r].len() || (!part.contains("<f>") && !shared) {
             fail .NotSupported { what: "unsupported formula record at ${cell.r}" }
         }
         let value = sheet.rows[r][c]
@@ -36,7 +37,11 @@ fn cache_xml(src: str, sheet: office_blood.xlsx.Sheet) -> str fails { EditError,
         } else if rest.contains("<v/>") { updated = rest.replace("<v/>",cache) }
         else if rest.contains("<v />") { updated = rest.replace("<v />",cache) }
         else if rest.contains("<v ") { fail .NotSupported { what: "nonstandard cache" } }
-        else { updated = rest.replace("</f>","</f>${cache}") }
+        else if rest.contains("</f>") { updated = rest.replace("</f>","</f>${cache}") }
+        else if shared && rest.contains("/>") {
+            let at_end = (rest.find_from("/>",0) ?? 0)+2
+            updated = office_blood.splice_at(rest,at_end,at_end,cache)
+        } else { fail .NotSupported { what: "cannot locate formula cache" } }
         out.push(src[at..cell.start])
         out.push(open)
         out.push(updated)

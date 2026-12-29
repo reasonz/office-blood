@@ -1,0 +1,123 @@
+namespace office_blood.edit
+
+// Target simple p:sp shapes in XML order. DrawingML positions use EMUs.
+fn dimension(raw: str) -> u64 fails { EditError } {
+    let scale = if raw.ends_with("cm") { 360000.0 } else if raw.ends_with("pt") { 12700.0 } else if raw.ends_with("in") { 914400.0 } else { 1.0 }
+    let end = if scale == 1.0 { raw.len() } else { raw.len()-2 }
+    let n = (std.num.parse_f64(raw[..end]) ?? -1.0)*scale
+    if !std.f64.is_finite(n) || n < 0.0 || n > 2147483647.0 { fail .BadPath { path: raw.clone() } }
+    (n+0.5).to_u64()
+}
+
+pub fn shape(src: str, op: str, args: Vec<str>) -> str fails { EditError, xml.Error } {
+    if args.len() != 9 { fail .BadPath { path: "shape parameters" } }
+    let bold = args[4]
+    if !bold.is_empty() && bold != "0" && bold != "1" { fail .BadPath { path: bold.clone() } }
+    if op == "shape-add" {
+        let id = scan_max_id(src," id=\"")+1
+        let x = dimension(args[5])?
+        let y = dimension(args[6])?
+        let w = dimension(args[7])?
+        let h = dimension(args[8])?
+        let weight = if bold == "1" { " b=\"1\"" } else { "" }
+        let text = office_blood.xml_esc_text(args[3])
+        let markup = "<p:sp><p:nvSpPr><p:cNvPr id=\"${id}\" name=\"Text ${id}\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"${x}\" y=\"${y}\"/><a:ext cx=\"${w}\" cy=\"${h}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr${weight}/><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>"
+        return append_part(src,"</p:spTree>",markup)?
+    }
+    let target = std.num.parse_u64(args[1]) ?? 0
+    let index: u64 = 0
+    let start: u64 = 0
+    let s = xml.Scanner.new()
+    s.push(std.bytes.of_str(src))
+    s.finish()
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if !token.named(b,"sp") { continue }
+                if token.kind is .StartTag { index += 1; start = token.start }
+                if token.kind is .EndTag && index == target {
+                    let old = src[start..token.end].clone()
+                    let content = old.clone()
+                    if op == "shape-remove" { content = "" }
+                    else {
+                        if args[2] == "1" {
+                            let .Some(updated) = replace_runs(old,args[3],false)? else { fail .NotSupported { what: "shape has no text" } }
+                            content = updated
+                        }
+                        if !bold.is_empty() { content = weight_runs(content,bold,false)? }
+                    }
+                    return office_blood.splice_at(src,start,token.end,content)
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    fail .BadPath { path: args[1].clone() }
+}
+
+fn weight_runs(src: str, val: str, word: bool) -> str fails { xml.Error, EditError } {
+    if val != "1" && val != "0" { fail .BadPath { path: val.clone() } }
+    let s = xml.Scanner.new()
+    s.push(std.bytes.of_str(src))
+    s.finish()
+    let at: u64 = 0
+    let out: str = ""
+    let begin: u64 = 0
+    let styled = false
+    let tag = "<w:b w:val=\"${val}\"/>"
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if token.named(b,"r") && token.kind is .StartTag { begin = token.end; styled = false }
+                else if begin > 0 && token.named(b,"rPr") && token.kind is .StartTag | .EmptyTag {
+                    styled = true
+                    if word {
+                        if token.kind is .EmptyTag {
+                            out.push(src[at..token.start])
+                            out.push("<w:rPr>${tag}</w:rPr>")
+                            at = token.end
+                        } else {
+                            let end = src.find_from("</w:rPr>",token.end) ?? src.len()
+                            let props = src[token.end..end].clone()
+                            let mut_pos = props.find_from("<w:b ",0) ?? (props.find_from("<w:b/>",0) ?? std.u64.MAX)
+                            if mut_pos != std.u64.MAX {
+                                let pos = token.end+mut_pos
+                                let close = src.find_from("/>",pos) ?? src.len()
+                                if close >= end || src[pos..close].contains(">") { fail .NotSupported { what: "expanded bold property" } }
+                                out.push(src[at..pos]); out.push(tag); at = close+2
+                            } else {
+                                let fonts = props.find_from("<w:rFonts",0) ?? (props.find_from("<w:rStyle",0) ?? std.u64.MAX)
+                                let pos = if fonts == std.u64.MAX { token.end } else { token.end+(props.find_from("/>",fonts) ?? props.len())+2 }
+                                if pos > end { fail .NotSupported { what: "expanded font property" } }
+                                out.push(src[at..pos]); out.push(tag); at = pos
+                            }
+                        }
+                    } else if token.attr(b,"b") is .Some(attr) {
+                        out.push(src[at..attr.value_start]); out.push(val); at = attr.value_end
+                    } else {
+                        out.push(src[at..token.name_end]); out.push(" b=\"${val}\""); at = token.name_end
+                    }
+                } else if begin > 0 && token.named(b,"r") && token.kind is .EndTag {
+                    if !styled {
+                        out.push(src[at..begin])
+                        out.push(if word { "<w:rPr>${tag}</w:rPr>" } else { "<a:rPr b=\"${val}\"/>" })
+                        at = begin
+                    }
+                    begin = 0
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    if at == 0 { fail .NotSupported { what: "no runs to format" } }
+    out.push(src[at..])
+    out
+}
+
+pub fn paragraph_weight(src: str, path: str, weight: str) -> str fails { xml.Error, EditError } {
+    let sp = docx_span_for(src,path)?
+    let updated = weight_runs(src[sp.start..sp.end],weight,true)?
+    office_blood.splice_at(src,sp.start,sp.end,updated)
+}

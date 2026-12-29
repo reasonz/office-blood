@@ -20,6 +20,7 @@ pub struct Para {
     pub runs: Vec<Run>,
     pub list: bool,
     pub list_level: u64,
+    pub label: str = "",
 }
 
 /// rows -> cells -> paragraphs inside the cell
@@ -315,6 +316,7 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                             continue
                         }
                         if in_para {
+                            let label: str = ""
                             if list_id == "0" { cur_list = false }
                             else if !list_id.is_empty() {
                                 let abstract_id = links.lookup("abstract:${list_id}") ?? ""
@@ -328,15 +330,21 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                                     counters.insert(key,n+1)
                                     if cur_list_level < 8 {
                                         for deeper in (cur_list_level+1)..9 {
+                                            let restart = links.lookup("restart:num:${list_id}:${deeper}") ?? (links.lookup("restart:base:${abstract_id}:${deeper}") ?? "")
+                                            if restart == "0" || (!restart.is_empty() && restart != "${cur_list_level+1}") { continue }
                                             let start = links.lookup("start:${list_id}:${deeper}") ?? (links.lookup("initial:${abstract_id}:${deeper}") ?? "1")
                                             counters.insert("${list_id}:${deeper}",std.num.parse_u64(start) ?? 1)
                                         }
                                     }
                                     let marker = if fmt == "upperRoman" { "I" } else if fmt == "lowerRoman" { "i" } else if fmt == "upperLetter" { "A" } else if fmt == "lowerLetter" { "a" } else { "1" }
                                     cur_style = "ListNumber:${marker}:${n}"
+                                    let template = links.lookup("template:num:${list_id}:${cur_list_level}") ?? (links.lookup("template:base:${abstract_id}:${cur_list_level}") ?? "")
+                                    if !template.is_empty() && template != "%${cur_list_level+1}." {
+                                        label = number_label(template,links,counters,list_id,abstract_id,cur_list_level)
+                                    }
                                 }
                             }
-                            let p = Para { span: span, vertical: vertical.clone(), align: align.clone(), style: cur_style.clone(), runs: cur_runs.clone(), list: cur_list, list_level: cur_list_level }
+                            let p = Para { span: span, vertical: vertical.clone(), align: align.clone(), style: cur_style.clone(), runs: cur_runs.clone(), list: cur_list, label: label, list_level: cur_list_level }
                             if tbl_depth > 0 { cur_cell.push(p) } else { blocks.push(Block.Para { para: p }) }
                         }
                         in_para = false
@@ -426,7 +434,7 @@ pub fn to_text(blocks: Vec<Block>) -> str {
                 if para.list && para.style.starts_with("ListNumber") { ordinal += 1 } else { ordinal = 0 }
                 if para.list {
                     for _ in 0..para.list_level { out.push("  ") }
-                    out.push(list_prefix(para.style,ordinal))
+                    out.push(if para.label.is_empty() { list_prefix(para.style,ordinal) } else { "${para.label} " })
                 }
                 out.push(para_text(para))
                 out.push("\n")
@@ -485,7 +493,7 @@ pub fn to_markdown(blocks: Vec<Block>) -> str {
                 if !line.trim().is_empty() {
                     if para.list {
                         for _ in 0..para.list_level { out.push("  ") }
-                        out.push(list_prefix(para.style,ordinal))
+                        out.push(if para.label.is_empty() { list_prefix(para.style,ordinal) } else { "${para.label} " })
                     } else {
                         out.push(md_heading(para.style))
                     }
@@ -564,6 +572,13 @@ pub fn to_html(blocks: Vec<Block>) -> str {
                         ordered = numbered
                         out.push(if ordered { "<ol>\n" } else { "<ul>\n" })
                         in_list = true
+                    }
+                    if !para.label.is_empty() {
+                        let indent = if para.list_level <= 8 { para.list_level*2 } else { 0 }
+                        out.push("<li style='list-style:none;margin-left:${indent}em'>${office_blood.html_esc(para.label)} ")
+                        out.push(html_runs(para))
+                        out.push("</li>\n")
+                        continue
                     }
                     out.push("<li")
                     if numbered && para.style.starts_with("ListNumber:") {

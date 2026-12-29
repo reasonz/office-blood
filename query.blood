@@ -280,6 +280,7 @@ pub fn validate_file(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoEr
     // CRC-check every entry; scan XML parts; collect names
     let names: Vec<str> = []
     for e in zip.Archive.entries(a) {
+        if e.path.ends_with("/") { continue }
         names.push(e.path.clone())
         nparts += 1
         let b = a.bytes(e.path, opts)?

@@ -8,20 +8,20 @@ This is an independent project. It uses [OfficeCLI](https://github.com/iOfficeAI
 
 ## Size, performance and fidelity
 
-**The 0.1.4 source build is 3.68 MB** on macOS arm64 including PDFBlood, compared with 34.03 MB for OfficeCLI 1.0.169 and 1.22 MB for [office-blood 0.1.3](bench/results/README.md). Timings cover Office workloads only.
+**The 0.1.6 source build is 4.89 MB** on macOS arm64 including PDFBlood and native schema tables, compared with 34.03 MB for OfficeCLI 1.0.169 and 1.22 MB for [office-blood 0.1.3](bench/results/README.md). Timings cover Office workloads only. [0.1.4 baseline](bench/results/0.1.4.md)
 
 ### Command latency
 
 Median elapsed time on an Apple M4 running macOS 27.2.1. Each tool ran once on a fresh copy, then 20 times on the same path. Only the latter 20 runs count toward the median. Each call starts a CLI process. OfficeCLI can reuse its resident process.
 
-| Workload | office-blood 0.1.4 | OfficeCLI 1.0.169 | Speedup |
+| Workload | office-blood 0.1.6 | OfficeCLI 1.0.169 | Speedup |
 | --- | ---: | ---: | ---: |
-| DOCX text · 5 paragraphs | 4.10 ms | 137.78 ms | 33.6× |
-| DOCX text · 5,001 paragraphs | 10.04 ms | 160.00 ms | 15.9× |
-| XLSX values · 20,010 cells | 14.98 ms | 155.43 ms | 10.4× |
-| PPTX text · 100 slides | 4.17 ms | 139.40 ms | 33.4× |
-| DOCX to HTML · 5 paragraphs | 4.21 ms | 147.99 ms | 35.2× |
-| Replace first paragraph and save · 5 paragraphs | 12.52 ms | 484.74 ms | 38.7× |
+| DOCX text · 5 paragraphs | 3.96 ms | 139.10 ms | 35.2× |
+| DOCX text · 5,001 paragraphs | 10.68 ms | 163.64 ms | 15.3× |
+| XLSX values · 20,010 cells | 15.40 ms | 154.87 ms | 10.1× |
+| PPTX text · 100 slides | 4.27 ms | 142.73 ms | 33.4× |
+| DOCX to HTML · 5 paragraphs | 4.23 ms | 146.28 ms | 34.6× |
+| Replace first paragraph and save · 5 paragraphs | 11.11 ms | 481.74 ms | 43.3× |
 
 Both tools read the same files. Output conventions differ. The HTML row measures generation only, excluding browser rendering. The edit row includes saving the file. [First-run timings, P95, raw samples and reproduction steps](bench/results/main.md)
 
@@ -116,7 +116,7 @@ UTF-8 XML is stored as JSON strings and binary data as Base64. Repacking can cha
 
 ### Batch editing, Word review and formula recalculation
 
-The 0.1.5 source build adds the following commands. Work on copies as edits are in place. Performance and size measurements above describe 0.1.4.
+These examples use the 0.1.6 source build. Work on copies because edits change the input files.
 
 ~~~sh
 cp real.docx review.docx
@@ -130,19 +130,30 @@ cp formula.xlsx calculations.xlsx
 ./office-blood recalc calculations.xlsx
 ~~~
 
-- `batch` accepts line scripts, `--input commands.json`, `--commands` or stdin. The OfficeCLI JSON subset includes Word `set/add/remove/move/swap`, Excel `set/remove` and slide title `set`. Use one-based `/p[1]` and `/slide[1]/title` or native zero-based `p[0]` and `slide[0].title`. Address cells with `/Sheet name/A1` or `A1` and a numeric `sheet`. Failed operations abort the batch before saving. Arbitrary shape and style properties are unsupported.
-- `track` toggles future interactive tracking in Word. CLI `set` always edits directly. `revise` writes native deletion and insertion records for a nonempty plain paragraph. Existing revisions, bookmarks, comments, hyperlinks or images can prevent replacement. `comment` anchors a native Word comment to the paragraph. Replies, resolution and bulk acceptance are unsupported.
-- Word previews add inherited paragraph properties, alignment, Roman numbering and nested counter resets. Custom multilevel templates and complex layouts remain limited.
-- `recalc` bypasses caches and updates supported ordinary formulas in dependency order, preserving formulas and unrelated parts. It covers arithmetic, cross-sheet references and selected functions. Detected cycles or evaluation failures abort the save. Shared/array formulas, external workbooks and full Excel semantics are unsupported. Ordinary reads and edits still use existing caches.
-- MCP adds `batch_edit` (pass `commands` as a JSON array string), `revise_paragraph` and `comment_paragraph` (pass `file,target,author,text`), `recalculate_workbook` and `validate_schema` (pass `file`).
+- `batch` accepts line scripts, `--input commands.json`, `--commands` or stdin. The OfficeCLI JSON subset includes Word `set/add/remove/move/swap`, Excel `set/remove` and slide title `set`. Use one-based `/p[1]` and `/slide[1]/title` or native zero-based `p[0]` and `slide[0].title`. Address cells with `/Sheet name/A1` or `A1` and a numeric `sheet`. Failed operations abort the batch before saving. The batch editor also supports paragraph bold, adding text shapes, updating text or bold and removing shapes. Shape indexes follow p:sp XML order. Other OfficeCLI commands and properties may be unsupported.
+- `track` controls tracking in Word. `set` edits directly. `revise` records text changes while retaining separate drawings and bookmarks. `accept` and `reject` take a paragraph path or `all` and apply to text revisions in the main document. Nested revisions, fields and mixed object/text runs remain limited. `comment` anchors a paragraph comment. Use the ID in `word/comments.xml` for `reply`, `resolve` and `reopen`.
+- Word previews support inherited styles, Roman numbering, mixed multilevel labels such as `%1.%2` and selected restart rules.
+- `recalc` bypasses caches and updates supported ordinary formulas in dependency order, preserving formulas and unrelated parts. It covers arithmetic, cross-sheet references and selected functions. Detected cycles or evaluation failures abort the save. Shared A1 formulas support relative and absolute references. Statistical functions include SUMSQ, DEVSQ, VAR, VARP, STDEV and STDEVP. Array formulas, external workbooks and full Excel semantics are unsupported. Ordinary reads and edits still use existing caches. COUNTIF, SUMIF and AVERAGEIF accept explicit rectangular ranges with simple criteria. Wildcards are unsupported.
+- MCP exposes `batch_edit` (pass `commands` as a JSON array string), `revise_paragraph` and `comment_paragraph` (pass `file,target,author,text`), `recalculate_workbook` and `validate_schema` (pass `file`).
+
+~~~sh
+./office-blood edit review.docx accept 'p[1]'
+./office-blood raw review.docx word/comments.xml
+# Replace 10 with the comment ID shown above.
+./office-blood edit review.docx reply 10 Alice 'Checked'
+./office-blood edit review.docx resolve 10
+./office-blood edit review.docx reopen 10
+cp real.pptx slides.pptx
+./office-blood batch slides.pptx --commands '[{"command":"add","parent":"/slide[1]","type":"shape","props":{"text":"Summary","x":"2cm","y":"3cm","bold":true}}]'
+~~~
 
 ### Open XML schema validation
 
-Default `validate` performs built-in structural checks. `--schema` uses the optional Microsoft Open XML SDK 3.3.0 to check Office 2019 schemas and semantic constraints, reporting errors, parts and XPath locations. Build the companion with the .NET 8 SDK and provide the .NET 8 runtime. A missing helper returns an error. Coverage depends on the SDK version and cannot guarantee application behavior or every extension.
+`validate` checks package structure. `validate --schema` and MCP `validate_schema` use native Blood code for content order, required attributes, selected types, duplicate IDs and internal relationship targets. Schema data ships in the executable. No .NET, Python or network access is required at runtime. Diagnostics include part paths and byte offsets.
+
+Both tools accepted 3 controls and rejected 12 single-fault files in the [targeted tests](bench/results/schema.json). This does not establish full schema compatibility. Version-specific rules, extensions, facets and application semantics remain incomplete. See [rule provenance and limits](tools/openxml) and [external document comparisons](bench/field). On the external development set, the tools agreed on 31 passes and 4 failures. Only the native tool returned a verdict for the deep table within 45 seconds.
 
 ~~~sh
-dotnet publish tools/schema -c Release -o dist/schema
-export PATH="$PWD/dist/schema:$PATH"
 ./office-blood validate review.docx --schema
 python3 bench/review.py ./office-blood --schema
 ~~~
@@ -197,3 +208,5 @@ The suite checks selected text, values, styles and edits against expected result
 [Apache License 2.0](LICENSE)
 
 Distribute binaries with the [PDFBlood MIT license](vendor/pdfblood/LICENSE) · [Third-party notices](vendor/pdfblood/THIRD_PARTY.md)
+
+[Open XML schema metadata · MIT](tools/openxml/LICENSE)

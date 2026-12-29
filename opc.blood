@@ -1,0 +1,55 @@
+namespace office_blood.schema
+
+fn internal_path(file: str, target: str) -> str {
+    let folder = file.find_from("_rels/",0) ?? 0
+    let base = if target.starts_with("/") { "" } else { file[..folder].clone() }
+    let parts: Vec<str> = []
+    let path = "${base}${target}"
+    for piece in path.split("/") {
+        if piece == ".." {
+            if parts.is_empty() { return "" }
+            let _ = parts.pop() ?? ""
+        } else if piece != "." && !piece.is_empty() { parts.push(piece.clone()) }
+    }
+    office_blood.join_args(parts,"/")
+}
+
+fn relationships(a: zip.Archive, file: str, data: [u8], mut errors: Vec<str>) fails { xml.Error } {
+    let parser = xml.Scanner.new()
+    parser.push(data)
+    parser.finish()
+    let ids: Map<str,bool> = Map.new()
+    let main = false
+    loop {
+        if errors.len() >= 50 { break }
+        match parser.next()? {
+            .Token { token } => {
+                let b = parser.buffer()
+                if !(token.kind is .StartTag | .EmptyTag) || !token.named(b,"Relationship") { continue }
+                let id = office_blood.attr_str(token.attr(b,"Id"),b)
+                let kind = office_blood.attr_str(token.attr(b,"Type"),b)
+                let target = office_blood.attr_str(token.attr(b,"Target"),b)
+                let mode = office_blood.attr_str(token.attr(b,"TargetMode"),b)
+                if id.is_empty() || kind.is_empty() || target.is_empty() || ids.contains(id) {
+                    errors.push("${file} invalid or duplicate relationship ${id}")
+                    continue
+                }
+                ids.insert(id.clone(),true)
+                if mode == "External" || (kind.ends_with("/hyperlink") && target.starts_with("#")) { continue }
+                if !mode.is_empty() && mode != "Internal" { errors.push("${file} invalid TargetMode") }
+                if kind.ends_with("/officeDocument") { main = true }
+                let path = internal_path(file,target.split("#").get_cloned(0) ?? "")
+                if a.find(path) is .None && a.find(path.replace("%20"," ")) is .None {
+                    errors.push("${file} ${id} missing target ${path}")
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    if file == "_rels/.rels" && !main { errors.push("missing officeDocument relationship") }
+}
+
+test "resolve OPC relationships relative to their source part" {
+    assert internal_path("ppt/slides/_rels/slide1.xml.rels","../media/image.png") == "ppt/media/image.png"
+    assert internal_path("xl/_rels/workbook.xml.rels","/xl/styles.xml") == "xl/styles.xml"
+}

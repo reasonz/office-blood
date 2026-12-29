@@ -5,6 +5,11 @@ struct Props {
     text: Option<str> = .None
     value: Option<std.json.Value> = .None
     author: Option<str> = .None
+    bold: Option<std.json.Value> = .None
+    x: Option<str> = .None
+    y: Option<str> = .None
+    width: Option<str> = .None
+    height: Option<str> = .None
 }
 
 @derive(std.Json)
@@ -39,6 +44,32 @@ fn json_ops(script: str) -> Vec<ScriptOp> fails { AppError, std.json.Bad } {
         if item.props.text is .Some(_) && item.props.value is .Some(_) { fail .BadSelector { sel: "choose text or value" } }
         let args: Vec<str> = []
         let op = item.command.clone()
+        let bold: str = ""
+        if item.props.bold is .Some(value) {
+            let raw = std.json.encode<std.json.Value>(value).replace("\"","")
+            if raw == "true" || raw == "1" { bold = "1" }
+            else if raw == "false" || raw == "0" { bold = "0" }
+            else { fail .BadSelector { sel: "bold" } }
+        }
+        let create = op == "add" && item.type == "shape"
+        if !create && (item.props.x is .Some(_) || item.props.y is .Some(_) || item.props.width is .Some(_) || item.props.height is .Some(_)) {
+            fail .BadSelector { sel: "geometry requires add shape" }
+        }
+        if create || item.path.contains("/shape[") {
+            let base = if create { item.parent.clone() } else { item.path.clone() }
+            let slide = office_blood.edit.path_index(base) ?? 0
+            let sub = base.split("/").get_cloned(2) ?? ""
+            let shape = office_blood.edit.path_index(sub) ?? 0
+            let expected = if create { "/slide[${slide}]" } else { "/slide[${slide}]/shape[${shape}]" }
+            if slide == 0 || base != expected || (!create && (shape == 0 || (op != "set" && op != "remove"))) { fail .BadSelector { sel: base } }
+            if item.props.value is .Some(_) || (op == "set" && bold.is_empty() && item.props.text is .None) { fail .BadSelector { sel: "shape expects text or bold" } }
+            let present = if item.props.text is .Some(_) { "1" } else { "0" }
+            let data: Vec<str> = ["${slide}", "${shape}", present, (item.props.text ?? "").clone(), bold,
+                (item.props.x ?? "1cm").clone(), (item.props.y ?? "1cm").clone(), (item.props.width ?? "8cm").clone(), (item.props.height ?? "2cm").clone()]
+            ops.push(ScriptOp { op: "shape-${op}", args: data, sheet: .None, heading: .None })
+            continue
+        }
+        if !bold.is_empty() && (op != "set" || !target_path(item.path)?.starts_with("p[")) { fail .BadSelector { sel: "bold requires a paragraph or shape" } }
         if op == "add" || op == "track" {
             if (item.parent != "/" && !item.parent.is_empty()) || (!item.type.is_empty() && item.type != "paragraph" && item.type != "p") {
                 fail .BadSelector { sel: item.parent.clone() }
@@ -51,8 +82,8 @@ fn json_ops(script: str) -> Vec<ScriptOp> fails { AppError, std.json.Bad } {
         }
         if op == "move" { args.push(target_path(item.after)?) }
         else if op == "swap" { args.push(target_path(item.path2)?) }
-        else if op != "remove" {
-            if op == "comment" || op == "revise" {
+        else if op != "remove" && op != "accept" && op != "reject" && op != "resolve" && op != "reopen" {
+            if op == "reply" || op == "comment" || op == "revise" {
                 args.push((item.props.author ?? "office-blood").clone())
             }
             if item.props.text is .Some(t) { args.push(t.clone()) }
@@ -62,7 +93,11 @@ fn json_ops(script: str) -> Vec<ScriptOp> fails { AppError, std.json.Bad } {
                 else if encoded.starts_with("[") || encoded.starts_with("{") || encoded == "null" { fail .BadSelector { sel: "scalar value required" } }
                 else { args.push(encoded) }
             }
-            else { fail .MissingArgs { op: "props.text or props.value" } }
+            else if bold.is_empty() { fail .MissingArgs { op: "props.text or props.value" } }
+        }
+        if !bold.is_empty() {
+            ops.push(ScriptOp { op: "weight", args: [args[0].clone(),bold], sheet: .None, heading: .None })
+            if args.len() == 1 { continue }
         }
         ops.push(ScriptOp { op: op, args: args, sheet: item.sheet, heading: .None })
     }
@@ -77,7 +112,7 @@ fn check_fields(script: str) fails { AppError, std.json.Bad } {
             if key == "props" {
                 let .Object { keys: names, .. } = values[i] else { fail .BadSelector { sel: "props" } }
                 for j in 0..names.len() { let name = names[j]
-                    if name != "text" && name != "value" && name != "author" { fail .BadSelector { sel: name.clone() } }
+                    if name != "text" && name != "value" && name != "author" && name != "bold" && name != "x" && name != "y" && name != "width" && name != "height" { fail .BadSelector { sel: name.clone() } }
                 }
             } else if key != "command" && key != "path" && key != "path2" && key != "type" && key != "sheet" && key != "parent" && key != "after" {
                 fail .BadSelector { sel: key.clone() }

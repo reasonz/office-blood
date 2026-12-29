@@ -1,4 +1,4 @@
-"""Run from the repository root. Add --schema to require the SDK companion."""
+"""Run from the repository root. Add --schema to require the native schema checks."""
 import json
 from pathlib import Path
 import shutil
@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory() as tmp:
     bad_ops = [dict(command='set',path='/p[1]',props=dict(text='oops')),
                dict(command='remove',path='/p[900]')]
     run('batch',doc,'--commands',json.dumps(bad_ops),success=False)
-    run('batch',doc,'--commands','[{"command":"set","path":"p[0]","props":{"text":"x","bold":true}}]',success=False)
+    run('batch',doc,'--commands','[{"command":"set","path":"p[0]","props":{"text":"x","unsupportedProperty":true}}]',success=False)
     assert doc.read_bytes() == original
 
     book = base/'cache.xlsx'
@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory() as tmp:
     original = book.read_bytes()
     run('recalc',book,success=False)
     assert book.read_bytes() == original
-    print('PASS Word review, JSON batch rollback, formula cache refresh and cycles, SDK checks:',schema)
+    print('PASS Word review, JSON batch rollback, formula cache refresh and cycles, native schema checks:',schema)
 
     shutil.copyfile('real.docx',doc)
     shutil.copyfile('formula.xlsx',book)
@@ -113,3 +113,43 @@ with tempfile.TemporaryDirectory() as tmp:
     assert xml(doc,'word/document.xml').find('.//{*}ins//{*}t').text == 'New'
     assert [v.text for v in xml(book,sheet).iterfind('.//{*}v')] == ['12','24','32','44']
     print('PASS live MCP review and calculation tools')
+
+    # Both decisions retain comments and anchors. Only the revision wrappers change.
+    comment_id = xml(doc,'word/comments.xml')[0].get(ns+'id')
+    run('edit',doc,'reply',comment_id,'Carol','Reply text')
+    run('edit',doc,'resolve',comment_id)
+    ex = 'word/commentsExtended.xml'
+    ns15 = '{http://schemas.microsoft.com/office/word/2012/wordml}'
+    threads = xml(doc,ex)
+    assert threads[0].get(ns15+'done') == '1'
+    assert threads[0].get(ns15+'paraId') == threads[1].get(ns15+'paraIdParent')
+    run('edit',doc,'reopen',comment_id)
+    assert xml(doc,ex)[0].get(ns15+'done') == '0'
+    rejected = base/'rejected.docx'
+    shutil.copyfile(doc,rejected)
+    run('edit',rejected,'reject','all')
+    assert run('read',rejected) == run('read','real.docx')
+    run('edit',doc,'accept','p[1]')
+    assert xml(doc,'word/document.xml').find('.//{*}ins') is None
+    assert 'New' in run('read',doc)
+    run('batch',doc,'--commands','[{"command":"set","path":"/p[1]","props":{"bold":true}}]')
+    assert xml(doc,'word/document.xml').find('.//{*}p/{*}r/{*}rPr/{*}b') is not None
+    run('validate',doc,'--schema')
+    deck = base/'shapes.pptx'
+    shutil.copyfile('real.pptx',deck)
+    slide = 'ppt/slides/slide1.xml'
+    count = len(list(xml(deck,slide).iter(ns.replace('wordprocessingml','presentationml')+'sp')))
+    target = f'/slide[1]/shape[{count+1}]'
+    shapes = [dict(command='add',parent='/slide[1]',type='shape',props=dict(text='test',x='2cm',y='3cm')),
+              dict(command='set',path=target,props=dict(bold=True,text='New shape'))]
+    run('batch',deck,'--commands',json.dumps(shapes))
+    assert 'New shape' in run('read',deck)
+    run('validate',deck,'--schema')
+    run('batch',deck,'--commands',json.dumps([dict(command='remove',path=target)]))
+    assert 'New shape' not in run('read',deck)
+    shutil.copyfile('formula.xlsx',book)
+    mutate(book,sheet,b'<f>A1*2</f>',b'<f t="shared" ref="B1:B2" si="0">A1*2</f>')
+    mutate(book,sheet,b'<f>SUM(A1:A2)</f>',b'<f t="shared" si="0"/>')
+    run('recalc',book)
+    assert [v.text for v in xml(book,sheet).iterfind('.//{*}v')] == ['10','20','32','64']
+    print('PASS comment threads, revision decisions, Word bold, slide shapes and shared formulas')

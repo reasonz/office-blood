@@ -1,0 +1,80 @@
+namespace office_blood.edit
+
+// Work on runs, preserving hyperlink boundaries, bookmarks and separate drawings.
+fn revise_runs(src: str, author: str, text: str, first: u64) -> str fails { xml.Error, EditError } {
+    let s = xml.Scanner.new()
+    s.push(std.bytes.of_str(src))
+    s.finish()
+    let start: u64 = 0
+    let at: u64 = 0
+    let id = first
+    let out: str = ""
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if token.named(b,"ins") || token.named(b,"del") || token.named(b,"fldChar") || token.named(b,"fldSimple") || token.named(b,"moveFrom") || token.named(b,"moveTo") {
+                    fail .NotSupported { what: "resolve existing changes or fields before revising" }
+                }
+                if token.named(b,"r") && token.kind is .StartTag { start = token.start }
+                if token.named(b,"r") && token.kind is .EndTag {
+                    let run = src[start..token.end].clone()
+                    if !run.contains("</w:t>") { continue }
+                    if run.contains("<w:drawing") || run.contains("<w:object") || run.contains("<w:pict") || run.contains("<w:commentReference") {
+                        fail .NotSupported { what: "mixed object/text run" }
+                    }
+                    out.push(src[at..start])
+                    let deleted = run.replace("<w:t>","<w:delText>").replace("<w:t ","<w:delText ").replace("</w:t>","</w:delText>")
+                    out.push("<w:del w:id=\"${id}\" w:author=\"${author}\">${deleted}</w:del>")
+                    if id == first && !text.is_empty() {
+                        let inserted = replace_runs(run,text,true)? ?? ""
+                        if inserted.is_empty() { fail .NotSupported { what: "unsupported text run" } }
+                        out.push("<w:ins w:id=\"${id+1}\" w:author=\"${author}\">${inserted}</w:ins>")
+                    }
+                    id += 2
+                    at = token.end
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    if at == 0 { fail .NotSupported { what: "no text runs to revise" } }
+    out.push(src[at..])
+    out
+}
+
+// Accept/reject text changes only. Do not silently delete paragraph marks,
+// format changes, table revisions, or nested moves.
+fn decide(src: str, accept: bool) -> str fails { xml.Error, EditError } {
+    let s = xml.Scanner.new()
+    s.push(std.bytes.of_str(src))
+    s.finish()
+    let out: str = ""
+    let at: u64 = 0
+    let body: u64 = 0
+    let keep = false
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if !token.named(b,"ins") && !token.named(b,"del") { continue }
+                if token.kind is .StartTag {
+                    if body != 0 { fail .NotSupported { what: "nested revisions" } }
+                    keep = token.named(b,"ins") == accept
+                    out.push(src[at..token.start])
+                    body = token.end
+                } else if token.kind is .EndTag && body > 0 {
+                    if keep {
+                        let content = src[body..token.start].clone()
+                        out.push(content.replace("<w:delText","<w:t").replace("</w:delText>","</w:t>"))
+                    }
+                    at = token.end
+                    body = 0
+                } else if token.kind is .EmptyTag { fail .NotSupported { what: "paragraph or table revision" } }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    out.push(src[at..])
+    out
+}

@@ -248,6 +248,8 @@ fn parse_sheet(xml_bytes: [u8], shared: Vec<str>, bold_xfs: Vec<bool>) -> Vec<Ve
     let cur_t: str = ""
     let cur_text: str = ""
     let cur_formula: str = ""
+    let shared_id: str = ""
+    let masters: Map<str,(str,u64,u64)> = Map.new()
     let cur_s: u64 = 0
     let in_c = false
     let in_v = false
@@ -282,6 +284,7 @@ fn parse_sheet(xml_bytes: [u8], shared: Vec<str>, bold_xfs: Vec<bool>) -> Vec<Ve
                             in_c = true
                             cur_text = ""
                             cur_formula = ""
+                            shared_id = ""
                             let a_s = token.attr(buf, "s")
                             cur_s = if a_s is .Some(at) { std.num.parse_u64(at.value(buf)) ?? 0 } else { 0 }
                             let a_t = token.attr(buf, "t")
@@ -295,12 +298,22 @@ fn parse_sheet(xml_bytes: [u8], shared: Vec<str>, bold_xfs: Vec<bool>) -> Vec<Ve
                     } else if token.named(buf, "t") {
                         in_is_t = kind is .StartTag
                     } else if token.named(buf, "f") {
+                        if office_blood.attr_str(token.attr(buf,"t"),buf) == "shared" {
+                            shared_id = office_blood.attr_str(token.attr(buf,"si"),buf)
+                        }
                         in_f = kind is .StartTag
                     }
                 } else if kind is .EndTag {
                     if token.named(buf, "c") {
                         if in_c {
                             let cell_bold = bold_xfs.get_cloned(cur_s) ?? false
+                            if !shared_id.is_empty() {
+                                if !cur_formula.is_empty() {
+                                    masters.insert(shared_id.clone(),(cur_formula.clone(),col_idx,row_idx))
+                                } else if masters.lookup(shared_id) is .Some(master) {
+                                    cur_formula = relocated(master.0,col_idx.to_i64()-master.1.to_i64(),row_idx.to_i64()-master.2.to_i64())
+                                } else { cur_formula = "#REF!" }
+                            }
                             let cell = finish_cell(cur_t, cur_text, cur_formula, cell_bold, shared)
                             cell.xf = cur_s
                             items.push(Placed { row: row_idx, col: col_idx, cell: cell })
@@ -641,6 +654,7 @@ fn fe_if(s: str, pos: u64, rows: Vec<Vec<Cell>>) -> FOut {
 }
 
 fn fe_func(s: str, pos: u64, rows: Vec<Vec<Cell>>, name: str) -> FOut {
+    if name == "COUNTIF" || name == "SUMIF" || name == "AVERAGEIF" { return aggregate_if(s,pos,rows,name) }
     if name == "IF" { return fe_if(s, pos, rows) }
     let p0 = fe_space(s, pos)
     if fe_char_at(s, p0) == 41 {
@@ -682,6 +696,18 @@ fn fe_func(s: str, pos: u64, rows: Vec<Vec<Cell>>, name: str) -> FOut {
                 }
             }
             let cnt = vals.len()
+            if name == "SUMSQ" || name == "DEVSQ" || name == "VAR" || name == "STDEV" || name == "VARP" || name == "STDEVP" {
+                let sample = name == "VAR" || name == "STDEV"
+                if name != "SUMSQ" && (cnt == 0 || (sample && cnt < 2)) { return fe_error("#DIV/0!",q) }
+                let avg = if name == "SUMSQ" { 0.0 } else { sum/cnt.to_f64() }
+                let result = 0.0
+                for v in vals { result += (v-avg)*(v-avg) }
+                if name != "SUMSQ" && name != "DEVSQ" {
+                    result /= if sample { (cnt-1).to_f64() } else { cnt.to_f64() }
+                    if name == "STDEV" || name == "STDEVP" { result = std.f64.sqrt(result) }
+                }
+                return FOut { val: result, err: "", pos: fe_advance(s,q), vals: [], num_ok: true }
+            }
             if name == "SUM" { return FOut { val: sum, err: "", pos: fe_advance(s, q), vals: [], num_ok: true } }
             if name == "AVERAGE" {
                 if cnt == 0 { return FOut { val: 0.0, err: "#DIV/0!", pos: fe_advance(s, q), vals: [], num_ok: false } }
