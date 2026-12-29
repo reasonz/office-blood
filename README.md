@@ -6,6 +6,39 @@ A command-line tool and stdio MCP server written in [Blood](https://github.com/a
 
 This is an independent project. It uses [OfficeCLI](https://github.com/iOfficeAI/OfficeCLI) as a reference in selected integration tests. Commands, selectors and output formats differ.
 
+## Size, performance and fidelity
+
+The **0.1.3 macOS arm64 executable is 1.22 MB**, compared with 34.03 MB for OfficeCLI 1.0.169 (96.4% smaller). The [release archive](https://github.com/reasonz/office-blood/releases/download/v0.1.3/office-blood-0.1.3-macos-arm64.tar.gz) is 680 KiB including documentation and the license.
+
+### Command latency
+
+Median elapsed time on an Apple M4 running macOS 27.2.1. Each tool ran once on a fresh copy, then 20 times on the same path. Only the latter 20 runs count toward the median. Each call starts a CLI process. OfficeCLI can reuse its resident process.
+
+| Workload | office-blood 0.1.3 | OfficeCLI 1.0.169 | Speedup |
+| --- | ---: | ---: | ---: |
+| DOCX text · 5 paragraphs | 3.67 ms | 127.17 ms | 34.6× |
+| DOCX text · 5,001 paragraphs | 9.19 ms | 149.30 ms | 16.3× |
+| XLSX values · 20,010 cells | 13.89 ms | 154.21 ms | 11.1× |
+| PPTX text · 100 slides | 3.85 ms | 131.53 ms | 34.1× |
+| DOCX to HTML · 5 paragraphs | 3.92 ms | 137.53 ms | 35.1× |
+| Replace first paragraph and save · 5 paragraphs | 11.82 ms | 457.50 ms | 38.7× |
+
+Both tools read the same files. Output conventions differ. The HTML row measures generation only, excluding browser rendering. The edit row includes saving the file. [First-run timings, P95, raw samples and reproduction steps](bench/results/README.md)
+
+### Output checks
+
+- **Text and values.** Both tools matched the source XML on the four read fixtures after removing labels. These included 5,001 Word paragraphs, 20,010 Excel cells and 400 text paragraphs across 100 slides.
+- **Editing and rendering.** Five integration fixtures passed checks for selected features such as merged cells, date and currency formats, cross-sheet references, images and chart data. Edits preserved the contents of all unrelated package parts in those files.
+- **Package round trips.** With `dump --parts` and `replay`, all **794 uncompressed entries across 30 files** matched the originals byte for byte. This measures package content preservation, not visual equivalence.
+
+The same [presentation](bench/integration/review.pptx) rendered in Chrome at 800 × 650 shows one difference. office-blood labels the bars directly. OfficeCLI uses an axis and gridlines.
+
+| office-blood | OfficeCLI |
+| --- | --- |
+| ![Slide with labeled bars](bench/previews/review.png) | ![Slide with an axis and gridlines](bench/previews/ref-review.png) |
+
+[Word preview](bench/previews/report.png) · [Excel preview](bench/previews/formats.png) · [All comparison fixtures](bench/integration) · [Known limitations](#format-support-and-limits)
+
 ## Install
 
 The [0.1.3 release](https://github.com/reasonz/office-blood/releases/tag/v0.1.3) includes a macOS arm64 build for Apple Silicon. Download the archive and its checksum file into the same directory, then run the following commands.

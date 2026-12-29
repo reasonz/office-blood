@@ -6,6 +6,39 @@
 
 本项目独立开发，部分集成测试使用 [OfficeCLI](https://github.com/iOfficeAI/OfficeCLI) 作为对照。两者的命令、选择器和输出格式存在差异。
 
+## 体积、性能与输出效果
+
+**0.1.3 的 macOS arm64 可执行文件为 1.22 MB**，相较 OfficeCLI 1.0.169 的 34.03 MB，体积减少 96.4%。包含文档和许可证的[发布压缩包](https://github.com/reasonz/office-blood/releases/download/v0.1.3/office-blood-0.1.3-macos-arm64.tar.gz)为 680 KiB。
+
+### 命令耗时
+
+测试环境为 Apple M4、macOS 27.2.1。每款工具先在独立副本上运行一次，再对同一路径运行 20 次。下表取后 20 次的中位数。每次调用均启动新的 CLI 进程，允许 OfficeCLI 复用常驻进程。
+
+| 测试任务 | office-blood 0.1.3 | OfficeCLI 1.0.169 | 加速倍数 |
+| --- | ---: | ---: | ---: |
+| DOCX 文本 · 5 段 | 3.67 ms | 127.17 ms | 34.6× |
+| DOCX 文本 · 5,001 段 | 9.19 ms | 149.30 ms | 16.3× |
+| XLSX 取值 · 20,010 格 | 13.89 ms | 154.21 ms | 11.1× |
+| PPTX 文本 · 100 页 | 3.85 ms | 131.53 ms | 34.1× |
+| DOCX 转 HTML · 5 段 | 3.92 ms | 137.53 ms | 35.1× |
+| 替换首段并写盘 · 5 段 | 11.82 ms | 457.50 ms | 38.7× |
+
+双方使用相同的源文件，输出格式有所不同。HTML 一项仅计生成耗时，不含浏览器绘制。编辑耗时包含写盘。[首次耗时、P95、原始数据与复测方法](bench/results/README.md)
+
+### 输出验证
+
+- **文本与数值**。去除标签后，两款工具在四份读取样本上的结果均与源 XML 一致。其中包括 Word 的 5,001 段、Excel 的 20,010 个单元格，以及 PPT 的 100 页共 400 段文字。
+- **编辑与渲染**。5 份综合样本通过了指定项目的检查，涵盖合并单元格、日期与货币格式、跨表引用、图片和图表数据等。编辑后，目标部件以外的内容均保持不变。
+- **文档回放**。使用 `dump --parts` 和 `replay` 重建 30 份文件后，**794 个部件的解压内容均与原件逐字节一致**。这项结果验证了文档包内容的保留情况，不能推导出视觉效果完全一致。
+
+下图展示[同一份演示文稿](bench/integration/review.pptx)在 Chrome 800 × 650 视口中的实际效果。office-blood 直接标注柱状图数值，OfficeCLI 使用坐标轴和网格线。
+
+| office-blood | OfficeCLI |
+| --- | --- |
+| ![带数值标签的幻灯片](bench/previews/review.png) | ![带坐标轴和网格线的幻灯片](bench/previews/ref-review.png) |
+
+[Word 预览](bench/previews/report.png) · [Excel 预览](bench/previews/formats.png) · [综合对照样本](bench/integration) · [已知限制](#格式支持与限制)
+
 ## 安装
 
 [0.1.3 发布页](https://github.com/reasonz/office-blood/releases/tag/v0.1.3) 提供适用于 Apple Silicon 的 macOS arm64 构建。将压缩包和校验文件下载到同一目录后执行以下命令。
