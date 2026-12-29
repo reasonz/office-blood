@@ -2,13 +2,13 @@
 
 Apple M4 · macOS 27.2.1 arm64 · 2026-12-30 · [Raw samples / 原始记录](main-0.1.5-macos-arm64.jsonl)
 
-The main source build includes PDFBlood. Both tools ran locally on the same host. Sizes exclude system libraries.
+The macOS release executable was built with Blood 0.0.26 and includes PDFBlood. Both tools ran locally on the same host. Sizes exclude system libraries.
 
-本次评测使用包含 PDFBlood 的源码构建版本。两款工具在同一台机器上运行，体积不含系统库。
+本次评测使用 Blood 0.0.26 构建的 macOS 发布文件，包含 PDFBlood。两款工具在同一台机器上运行，体积不含系统库。
 
 | Executable | Bytes | SHA-256 |
 | --- | ---: | --- |
-| office-blood 0.1.5 | 4,902,491 | f662b9cc3c36c24543bf866ff3903bb9d2e2f8cca1ca20878bedb2d46cdd724b |
+| office-blood 0.1.5 | 4,852,866 | 8520b70d903dced09b66245b08ac02d00cdc911e15448045c8d7b5725a4975e2 |
 | OfficeCLI 1.0.169 | 34,028,640 | 5fe01601bef2292b47aae2e0326c5426edc1353184c82dabf22560a010edaed6 |
 
 ## Latency / 延迟
@@ -19,12 +19,12 @@ All pairs are **office-blood / OfficeCLI** in milliseconds. First use is a singl
 
 | Task | First / 首次 | P50 | P95 | Ratio / 倍数 |
 | --- | ---: | ---: | ---: | ---: |
-| DOCX text · 5 paragraphs | 4.05 / 605.59 | 3.98 / 131.82 | 4.44 / 145.93 | 33.1× |
-| DOCX text · 5,001 paragraphs | 10.00 / 858.65 | 10.09 / 158.14 | 11.16 / 208.14 | 15.7× |
-| XLSX values · 20,010 cells | 21.26 / 863.80 | 14.26 / 147.29 | 14.82 / 163.96 | 10.3× |
-| PPTX text · 100 slides | 6.48 / 540.06 | 4.06 / 134.14 | 4.36 / 140.02 | 33.0× |
-| DOCX to HTML · 5 paragraphs | 5.70 / 967.58 | 4.06 / 136.14 | 4.34 / 139.40 | 33.5× |
-| Replace first paragraph and save · 5 paragraphs | 11.20 / 1124.77 | 10.93 / 462.13 | 12.81 / 481.41 | 42.3× |
+| DOCX text · 5 paragraphs | 4.02 / 625.19 | 3.91 / 133.62 | 4.36 / 141.04 | 34.2× |
+| DOCX text · 5,001 paragraphs | 15.58 / 864.96 | 10.10 / 159.45 | 10.59 / 219.78 | 15.8× |
+| XLSX values · 20,010 cells | 16.77 / 880.39 | 14.03 / 151.11 | 15.14 / 178.48 | 10.8× |
+| PPTX text · 100 slides | 8.32 / 553.73 | 4.00 / 135.30 | 4.22 / 144.11 | 33.8× |
+| DOCX to HTML · 5 paragraphs | 5.18 / 815.13 | 4.08 / 140.43 | 4.60 / 149.51 | 34.4× |
+| Replace first paragraph and save · 5 paragraphs | 16.90 / 1161.38 | 10.97 / 466.11 | 12.53 / 496.12 | 42.5× |
 
 Each invocation starts a new CLI process. The tools alternate order and reuse separate copies of the same input. OfficeCLI may keep a resident process. The timer includes process startup and output to a temporary file. It excludes copying, verification and final resident shutdown. Edits change the text each round with OFFICECLI_RESIDENT_FLUSH=each. The test verifies the saved ZIP and all five paragraphs after every edit.
 

@@ -8,7 +8,7 @@
 
 ## 体积、性能与输出效果
 
-**0.1.5 源码构建版为 4.90 MB**（macOS arm64，含 PDFBlood 和原生架构表），OfficeCLI 1.0.169 为 34.03 MB。此前的 [0.1.3](bench/results/README.md) 为 1.22 MB。以下测试仅涵盖 Office 命令。 [0.1.4 基线](bench/results/0.1.4.md)
+**0.1.5 源码构建版为 4.85 MB**（macOS arm64，含 PDFBlood 和原生架构表），OfficeCLI 1.0.169 为 34.03 MB。此前的 [0.1.3](bench/results/README.md) 为 1.22 MB。以下测试仅涵盖 Office 命令。 [0.1.4 基线](bench/results/0.1.4.md)
 
 ### 命令耗时
 
@@ -16,12 +16,12 @@
 
 | 测试任务 | office-blood 0.1.5 | OfficeCLI 1.0.169 | 加速倍数 |
 | --- | ---: | ---: | ---: |
-| DOCX 文本 · 5 段 | 3.98 ms | 131.82 ms | 33.1× |
-| DOCX 文本 · 5,001 段 | 10.09 ms | 158.14 ms | 15.7× |
-| XLSX 取值 · 20,010 格 | 14.26 ms | 147.29 ms | 10.3× |
-| PPTX 文本 · 100 页 | 4.06 ms | 134.14 ms | 33.0× |
-| DOCX 转 HTML · 5 段 | 4.06 ms | 136.14 ms | 33.5× |
-| 替换首段并写盘 · 5 段 | 10.93 ms | 462.13 ms | 42.3× |
+| DOCX 文本 · 5 段 | 3.91 ms | 133.62 ms | 34.2× |
+| DOCX 文本 · 5,001 段 | 10.10 ms | 159.45 ms | 15.8× |
+| XLSX 取值 · 20,010 格 | 14.03 ms | 151.11 ms | 10.8× |
+| PPTX 文本 · 100 页 | 4.00 ms | 135.30 ms | 33.8× |
+| DOCX 转 HTML · 5 段 | 4.08 ms | 140.43 ms | 34.4× |
+| 替换首段并写盘 · 5 段 | 10.97 ms | 466.11 ms | 42.5× |
 
 双方使用相同的源文件，输出格式有所不同。HTML 一项仅计生成耗时，不含浏览器绘制。编辑耗时包含写盘。[首次耗时、P95、原始数据与复测方法](bench/results/main.md)
 
@@ -59,6 +59,7 @@
 git clone https://github.com/reasonz/office-blood.git
 cd office-blood
 blood toolchain install 0.0.26
+blood --version  # 0.0.26
 blood check
 blood test
 blood build office_blood.main --release --opt=z --lto=full -o office-blood

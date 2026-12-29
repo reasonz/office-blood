@@ -8,7 +8,7 @@ This is an independent project. It uses [OfficeCLI](https://github.com/iOfficeAI
 
 ## Size, performance and fidelity
 
-**The 0.1.5 source build is 4.90 MB** on macOS arm64 including PDFBlood and native schema tables, compared with 34.03 MB for OfficeCLI 1.0.169 and 1.22 MB for [office-blood 0.1.3](bench/results/README.md). Timings cover Office workloads only. [0.1.4 baseline](bench/results/0.1.4.md)
+**The 0.1.5 source build is 4.85 MB** on macOS arm64 including PDFBlood and native schema tables, compared with 34.03 MB for OfficeCLI 1.0.169 and 1.22 MB for [office-blood 0.1.3](bench/results/README.md). Timings cover Office workloads only. [0.1.4 baseline](bench/results/0.1.4.md)
 
 ### Command latency
 
@@ -16,12 +16,12 @@ Median elapsed time on an Apple M4 running macOS 27.2.1. Each tool ran once on a
 
 | Workload | office-blood 0.1.5 | OfficeCLI 1.0.169 | Speedup |
 | --- | ---: | ---: | ---: |
-| DOCX text · 5 paragraphs | 3.98 ms | 131.82 ms | 33.1× |
-| DOCX text · 5,001 paragraphs | 10.09 ms | 158.14 ms | 15.7× |
-| XLSX values · 20,010 cells | 14.26 ms | 147.29 ms | 10.3× |
-| PPTX text · 100 slides | 4.06 ms | 134.14 ms | 33.0× |
-| DOCX to HTML · 5 paragraphs | 4.06 ms | 136.14 ms | 33.5× |
-| Replace first paragraph and save · 5 paragraphs | 10.93 ms | 462.13 ms | 42.3× |
+| DOCX text · 5 paragraphs | 3.91 ms | 133.62 ms | 34.2× |
+| DOCX text · 5,001 paragraphs | 10.10 ms | 159.45 ms | 15.8× |
+| XLSX values · 20,010 cells | 14.03 ms | 151.11 ms | 10.8× |
+| PPTX text · 100 slides | 4.00 ms | 135.30 ms | 33.8× |
+| DOCX to HTML · 5 paragraphs | 4.08 ms | 140.43 ms | 34.4× |
+| Replace first paragraph and save · 5 paragraphs | 10.97 ms | 466.11 ms | 42.5× |
 
 Both tools read the same files. Output conventions differ. The HTML row measures generation only, excluding browser rendering. The edit row includes saving the file. [First-run timings, P95, raw samples and reproduction steps](bench/results/main.md)
 
@@ -59,6 +59,7 @@ The build was tested with Blood 0.0.26 on macOS arm64. The repository includes a
 git clone https://github.com/reasonz/office-blood.git
 cd office-blood
 blood toolchain install 0.0.26
+blood --version  # 0.0.26
 blood check
 blood test
 blood build office_blood.main --release --opt=z --lto=full -o office-blood
