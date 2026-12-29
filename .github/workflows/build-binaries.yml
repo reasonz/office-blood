@@ -85,7 +85,11 @@ jobs:
         shell: bash
         run: |
           out="office-blood${{ matrix.exe }}"
-          "./$out" --help >/dev/null && echo "smoke ok: $out"
+          "./$out" --help >/dev/null && echo "help ok"
+          "./$out" read real.docx | grep -q . && echo "docx read ok"
+          "./$out" read bold.xlsx -f tsv | grep -q . && echo "xlsx read ok"
+          "./$out" read real.pptx | grep -q . && echo "pptx read ok"
+          "./$out" info real.xlsx >/dev/null && echo "xlsx info ok"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
