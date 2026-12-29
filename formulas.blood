@@ -1,0 +1,128 @@
+namespace office_blood.xlsx
+
+// Append referenced rows to a private evaluation grid. Keep workbook formulas
+// untouched, and let the normal range parser propagate dependencies and errors.
+fn workbook_value(formula: str, rows: Vec<Vec<Cell>>, sheets: Vec<Sheet>) -> str {
+    if !formula.contains("!") { return eval_formula(formula, rows) }
+    let src = formula.replace("$","")
+    let grid = rows.clone()
+    let expr: str = ""
+    let i: u64 = 0
+    while i < src.len() {
+        let ch = fe_char_at(src,i)
+        if ch == 34 {
+            let end = src.find_from("\"",i+1) ?? src.len()
+            if end == src.len() { return "#VALUE!" }
+            expr.push(src[i..end+1])
+            i = end + 1
+            continue
+        }
+        let matched = false
+        for sh in sheets {
+            let quoted = "'${sh.name.replace("'", "''")}'!"
+            let plain = "${sh.name}!"
+            let rest = src[i..]
+            let n = if rest.starts_with(quoted) { quoted.len() } else if rest.starts_with(plain) { plain.len() } else { 0 }
+            if n == 0 { continue }
+            i += n
+            let first = i
+            let split = i
+            while i < src.len() {
+                let c = fe_char_at(src,i)
+                if c == 58 && split == first { split = i }
+                else if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57)) { break }
+                i += 1
+            }
+            let a = if split == first { src[first..i].clone() } else { src[first..split].clone() }
+            let b = if split == first { a.clone() } else { src[split+1..i].clone() }
+            let r = ref_row(a)
+            let last = ref_row(b)
+            if a.is_empty() || b.is_empty() || r > last || last >= sh.rows.len() { return "#REF!" }
+            let mapped = grid.len()+1
+            for k in r..(last+1) { grid.push(sh.rows[k].clone()) }
+            expr.push("${col_letters(ref_col(a))}${mapped}")
+            if split != first { expr.push(":${col_letters(ref_col(b))}${grid.len()}") }
+            matched = true
+            break
+        }
+        if !matched {
+            if ch == 33 { return "#REF!" }
+            let next = fe_advance(src,i)
+            expr.push(src[i..next])
+            i = next
+        }
+    }
+    eval_formula(expr,grid)
+}
+
+fn text_value(formula: str, rows: Vec<Vec<Cell>>) -> Option<str> {
+    let open_at = formula.find("(") ?? formula.len()
+    if open_at == formula.len() || !formula.ends_with(")") { return .None }
+    let name = fe_upper(formula[..open_at])
+    if name != "LEN" && name != "UPPER" && name != "LOWER" && name != "LEFT" && name != "RIGHT" && name != "TRIM" { return .None }
+    let raw = formula[open_at+1..formula.len()-1].trim()
+    let text: str = ""
+    let count: u64 = 1
+    let pos: u64 = 0
+    if raw.starts_with("\"") {
+        pos = 1
+        let done = false
+        while pos < raw.len() {
+            let end = raw.find_from("\"",pos) ?? raw.len()
+            if end == raw.len() { return .Some("#VALUE!") }
+            text.push(raw[pos..end])
+            pos = end+1
+            if pos < raw.len() && raw.byte(pos) == 34 { text.push("\""); pos += 1 }
+            else { done = true; break }
+        }
+        if !done { return .Some("#VALUE!") }
+    } else {
+        pos = raw.find(",") ?? raw.len()
+        let address = raw[..pos].trim().replace("$","")
+        if address.is_empty() || address.contains("(") { return .Some("#VALUE!") }
+        let row = rows.get_cloned(ref_row(address)) ?? []
+        let cell = row.get_cloned(ref_col(address)) ?? empty()
+        let error = fe_dependency(cell)
+        if !error.is_empty() { return .Some(error) }
+        text = cell.text.clone()
+    }
+    let tail = raw[pos..].trim()
+    if !tail.is_empty() {
+        if !tail.starts_with(",") || (name != "LEFT" && name != "RIGHT") { return .Some("#VALUE!") }
+        count = std.num.parse_u64(tail[1..].trim()) ?? std.u64.MAX
+        if count == std.u64.MAX { return .Some("#VALUE!") }
+    }
+    if name == "UPPER" { return .Some(fe_upper(text)) }
+    let length: u64 = 0
+    for _c in text.chars() { length += 1 }
+    if name == "LEN" { return .Some("${length}") }
+    let out: str = ""
+    let index: u64 = 0
+    let space = false
+    for c in text.chars() {
+        if name == "LOWER" && c >= 65 && c <= 90 { std.text.push_char(mut out,std.text.Char(c+32)) }
+        else if name == "TRIM" && c == 32 { space = !out.is_empty() }
+        else if (name != "LEFT" || index < count) && (name != "RIGHT" || length-index <= count) {
+            if space { out.push(" "); space = false }
+            std.text.push_char(mut out,c)
+        }
+        index += 1
+    }
+    .Some(out)
+}
+
+test "literal text functions count Unicode scalars and retain leading zeroes" {
+    let rows: Vec<Vec<Cell>> = []
+    assert eval_formula("LEFT(\"中文ABC\",2)",rows) == "中文"
+    assert eval_formula("RIGHT(\"编号009\",3)",rows) == "009"
+    assert eval_formula("LEN(\"中文ABC\")",rows) == "5"
+    assert eval_formula("TRIM(\"  a   b  \")",rows) == "a b"
+    assert eval_formula("LOWER(\"AB中文\")",rows) == "ab中文"
+}
+
+test "sheet references include quoted names and ranges" {
+    provide { std.sys.Host } {
+        let text = office_blood.read_doc("bench/integration/links.xlsx","text")?
+        assert text.starts_with("24\t39\t50\t5\tABC\txyz\t订单\t009\n")
+    }
+}

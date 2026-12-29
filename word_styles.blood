@@ -1,0 +1,107 @@
+namespace office_blood.docx
+
+fn family(name: str) -> str {
+    if name.is_empty() { return "" }
+    for c in name.chars() {
+        if c < 128 && !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 32 || c == 45) { return "" }
+    }
+    "font-family:'${name}';"
+}
+
+// Resolve only explicit, validated CSS properties. No document-supplied
+// style string is interpolated directly into HTML.
+fn style_map(data: [u8], mut dict: Map<str,str>) fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(data)
+    s.finish()
+    let key: str = ""
+    let css: str = ""
+    let in_run = false
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                let k = token.kind
+                if k is .StartTag | .EmptyTag {
+                    if token.named(b,"style") {
+                        key = office_blood.attr_str(token.attr(b,"styleId"),b)
+                        css = ""
+                    } else if !key.is_empty() {
+                        let v = office_blood.attr_str(token.attr(b,"val"),b)
+                        if token.named(b,"basedOn") { dict.insert("base:${key}",v) }
+                        else if token.named(b,"numId") { dict.insert("number:${key}",v) }
+                        else if token.named(b,"rPr") { in_run = k is .StartTag }
+                        else if in_run {
+                            if token.named(b,"color") && rgb(v) { css.push("color:#${v};") }
+                            else if token.named(b,"rFonts") { css.push(family(office_blood.attr_str(token.attr(b,"ascii"),b))) }
+                            else if token.named(b,"sz") {
+                                let n = std.num.parse_u64(v) ?? 0
+                                if n > 0 && n <= 3276 {
+                                    let half = if n % 2 == 1 { ".5" } else { "" }
+                                    css.push("font-size:${n/2}${half}pt;")
+                                }
+                            } else if token.named(b,"b") && flag_on(token.attr(b,"val"),b) { css.push("font-weight:bold;") }
+                            else if token.named(b,"i") && flag_on(token.attr(b,"val"),b) { css.push("font-style:italic;") }
+                        }
+                    }
+                } else if k is .EndTag {
+                    if token.named(b,"rPr") { in_run = false }
+                    if token.named(b,"style") {
+                        dict.insert("css:${key}",css.clone())
+                        key = ""
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+}
+
+fn inherited(dict: Map<str,str>, name: str) -> str {
+    let key = name.clone()
+    let result: str = ""
+    for _ in 0..16 {
+        if key.is_empty() { break }
+        let css = dict.lookup("css:${key}") ?? ""
+        result = "${css}${result}"
+        key = dict.lookup("base:${key}") ?? ""
+    }
+    result
+}
+
+fn numbering_map(data: [u8], mut dict: Map<str,str>) fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(data)
+    s.finish()
+    let abstract_id: str = ""
+    let num: str = ""
+    let level: str = ""
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if token.kind is .StartTag | .EmptyTag {
+                    if token.named(b,"abstractNum") { abstract_id = office_blood.attr_str(token.attr(b,"abstractNumId"),b) }
+                    else if token.named(b,"lvl") { level = office_blood.attr_str(token.attr(b,"ilvl"),b) }
+                    else if token.named(b,"numFmt") && !abstract_id.is_empty() {
+                        dict.insert("fmt:${abstract_id}:${level}",office_blood.attr_str(token.attr(b,"val"),b))
+                    } else if token.named(b,"num") { num = office_blood.attr_str(token.attr(b,"numId"),b) }
+                    else if token.named(b,"abstractNumId") && !num.is_empty() {
+                        dict.insert("abstract:${num}",office_blood.attr_str(token.attr(b,"val"),b))
+                    }
+                } else if token.kind is .EndTag && token.named(b,"abstractNum") { abstract_id = "" }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+}
+
+test "numbered lists, media and merged cells in a single report" {
+    provide { std.sys.Host } {
+        let page = office_blood.read_doc("bench/integration/report.docx","html")?
+        assert page.contains("<ol>")
+        assert page.contains("data:image/png;base64,")
+        assert page.contains("colspan='3'")
+        assert page.contains("rowspan='2'")
+    }
+}

@@ -1,0 +1,324 @@
+// MCP stdio server: exposes office-blood's read/create/edit capabilities
+// as MCP tools, built on the official pkg/mcp + pkg/mcp/stdio.
+namespace office_blood.agent
+
+pub enum AgentError {
+    Bad { message: str },
+}
+
+@derive(std.Json)
+pub struct ReadArg {
+    pub file: str,
+    pub format: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct FileArg {
+    pub file: str,
+    pub sheet: Option<u64> = .None,
+}
+
+@derive(std.Json)
+pub struct CreateArg {
+    pub format: str,
+    pub file: str,
+    pub content: str,
+}
+
+@derive(std.Json)
+pub struct EditArg {
+    pub file: str,
+    pub target: Option<str> = .None,
+    pub value: Option<str> = .None,
+    pub sheet: Option<u64> = .None,
+    pub heading: Option<u64> = .None,
+}
+
+@derive(std.Json)
+pub struct RemoveArg {
+    pub file: str,
+    pub target: str,
+    pub sheet: Option<u64> = .None,
+}
+
+@derive(std.Json)
+pub struct MergeArg {
+    pub template: str,
+    pub out: str,
+    pub data: str,
+}
+
+@derive(std.Json)
+pub struct QueryArg {
+    pub file: str,
+    pub sel: str,
+}
+
+@derive(std.Json)
+pub struct PairArg {
+    pub file: str,
+    pub first: str,
+    pub second: str,
+}
+
+const READ_SCHEMA: str = r#"{"type":"object","properties":{"file":{"type":"string","description":"Path to a .docx/.xlsx/.pptx file"},"format":{"type":"string","description":"text|markdown|html|tsv (default text)"}},"required":["file"]}"#
+
+const INFO_SCHEMA: str = r#"{"type":"object","properties":{"file":{"type":"string"}},"required":["file"]}"#
+
+const CREATE_SCHEMA: str = r#"{"type":"object","properties":{"format":{"type":"string","enum":["docx","xlsx","pptx"]},"file":{"type":"string","description":"Output path"},"content":{"type":"string","description":"Source text: markdown-ish (# headings, **bold**, | pipe tables |) for docx, TSV for xlsx, '# slide title' lines for pptx"}},"required":["format","file","content"]}"#
+
+const LIST_SCHEMA: str = r#"{"type":"object","properties":{"file":{"type":"string"},"sheet":{"type":"integer","description":"xlsx sheet index"}},"required":["file"]}"#
+
+const SET_SCHEMA: str = r#"{"type":"object","properties":{"file":{"type":"string"},"target":{"type":"string","description":"Element path: p[3] (docx), A1/B2 (xlsx), slide[0].title or slide[1].body[0] (pptx)"},"value":{"type":"string"},"sheet":{"type":"integer"},"heading":{"type":"integer","description":"docx only"}},"required":["file","target","value"]}"#
+
+const ADD_SCHEMA: str = r#"{"type":"object","properties":{"file":{"type":"string"},"value":{"type":"string","description":"docx: paragraph text; xlsx: tab-separated row; pptx: slide title"},"sheet":{"type":"integer"},"heading":{"type":"integer","description":"docx only: 1-6"}},"required":["file","value"]}"#
+
+const REMOVE_SCHEMA: str = r#"{"type":"object","properties":{"file":{"type":"string"},"target":{"type":"string","description":"p[3] (docx) or A1 (xlsx)"},"sheet":{"type":"integer"}},"required":["file","target"]}"#
+
+const DUMP_SCHEMA: str = r#"{"type":"object","properties":{"file":{"type":"string"}},"required":["file"]}"#
+
+const MERGE_SCHEMA: str = r#"{"type":"object","properties":{"template":{"type":"string"},"out":{"type":"string"},"data":{"type":"string","description":"JSON object mapping {{key}} to replacement text"}},"required":["template","out","data"]}"#
+
+const MOVE_SCHEMA: str = r#"{"type":"object","properties":{"file":{"type":"string"},"first":{"type":"string","description":"source path, e.g. p[0]"},"second":{"type":"string","description":"destination path; for move it must not precede the source"}},"required":["file","first","second"]}"#
+
+const QUERY_SCHEMA: str = r#"{"type":"object","properties":{"file":{"type":"string"},"sel":{"type":"string","description":"docx: p | p[N] | p~/text/ | tbl | bold | list; xlsx: sheet | cell | cell[A1] | row[N] | bold | formula; pptx: slide | slide[N] | title | title~/x/ | body"}},"required":["file","sel"]}"#
+
+const VALIDATE_SCHEMA: str = r#"{"type":"object","properties":{"file":{"type":"string"}},"required":["file"]}"#
+
+fn decode_arg<T: std.Json>(raw: str) -> T fails { AgentError } {
+    try { std.json.decode<T>(raw)? } catch { std.json.Bad { .. } => fail .Bad { message: "invalid arguments" } }
+}
+
+fn add_op_for(file: str) -> str fails { AgentError } {
+    let ext = office_blood.ext_of(file)
+    if ext == "docx" { "add" }
+    else if ext == "xlsx" { "addrow" }
+    else if ext == "pptx" { "addslide" }
+    else { fail .Bad { message: "unsupported file type (want .docx/.xlsx/.pptx)" } }
+}
+
+/// One tools/call dispatch. All failures become AgentError.Bad with a message.
+pub fn dispatch(name: str, raw: str) -> mcp.Tool.Result needs { std.sys.Fs } fails { AgentError } {
+    if name == "read_document" {
+        let a = decode_arg<ReadArg>(raw)?
+        let body = try { office_blood.read_doc(a.file, a.format ?? "text")? } catch {
+            std.sys.IoError { .. } => fail .Bad { message: "cannot read file" },
+            office_blood.AppError.UnknownKind { .. } => fail .Bad { message: "unrecognized file type" },
+            _ => fail .Bad { message: "read failed" }
+        }
+        return mcp.Tool.Result.text(body)
+    }
+    if name == "document_info" {
+        let a = decode_arg<FileArg>(raw)?
+        let body = try { office_blood.info_text(a.file)? } catch {
+            std.sys.IoError { .. } => fail .Bad { message: "cannot read file" },
+            office_blood.AppError.UnknownKind { .. } => fail .Bad { message: "unrecognized file type" },
+            _ => fail .Bad { message: "info failed" }
+        }
+        return mcp.Tool.Result.text(body)
+    }
+    if name == "create_document" {
+        let a = decode_arg<CreateArg>(raw)?
+        try { office_blood.create_from_text(a.format, a.file, a.content)? } catch {
+            std.sys.IoError { .. } => fail .Bad { message: "cannot write file" },
+            office_blood.AppError.UnknownFormat { .. } => fail .Bad { message: "format must be docx, xlsx or pptx" },
+            _ => fail .Bad { message: "create failed" }
+        }
+        return mcp.Tool.Result.text("created ${a.file}")
+    }
+    if name == "list_elements" {
+        let a = decode_arg<FileArg>(raw)?
+        let args: Vec<str> = []
+        let body = try { office_blood.edit_apply(a.file, "list", args, a.sheet, .None)? } catch {
+            std.sys.IoError { .. } => fail .Bad { message: "cannot read file" },
+            _ => fail .Bad { message: "list failed" }
+        }
+        return mcp.Tool.Result.text(body)
+    }
+    if name == "set_element" {
+        let a = decode_arg<EditArg>(raw)?
+        let target = a.target ?? ""
+        let value = a.value ?? ""
+        let args: Vec<str> = [target, value]
+        try { office_blood.edit_apply(a.file, "set", args, a.sheet, a.heading)? } catch {
+            _ => fail .Bad { message: "set failed (check target path)" }
+        }
+        return mcp.Tool.Result.text("ok")
+    }
+    if name == "add_element" {
+        let a = decode_arg<EditArg>(raw)?
+        let op = add_op_for(a.file)?
+        let value = a.value ?? ""
+        let args: Vec<str> = [value]
+        try { office_blood.edit_apply(a.file, op, args, a.sheet, a.heading)? } catch {
+            _ => fail .Bad { message: "add failed" }
+        }
+        return mcp.Tool.Result.text("ok")
+    }
+    if name == "remove_element" {
+        let a = decode_arg<RemoveArg>(raw)?
+        let ext = office_blood.ext_of(a.file)
+        if ext == "pptx" { fail .Bad { message: "remove is not supported for pptx" } }
+        let args: Vec<str> = [a.target]
+        try { office_blood.edit_apply(a.file, "remove", args, a.sheet, .None)? } catch {
+            _ => fail .Bad { message: "remove failed (check target path)" }
+        }
+        return mcp.Tool.Result.text("ok")
+    }
+    if name == "move_element" {
+        let a = decode_arg<PairArg>(raw)?
+        let args: Vec<str> = [a.first, a.second]
+        try { office_blood.edit_apply(a.file, "move", args, .None, .None)? } catch {
+            _ => fail .Bad { message: "move failed (docx paragraphs only; destination must not precede source)" }
+        }
+        return mcp.Tool.Result.text("ok")
+    }
+    if name == "swap_elements" {
+        let a = decode_arg<PairArg>(raw)?
+        let args: Vec<str> = [a.first, a.second]
+        try { office_blood.edit_apply(a.file, "swap", args, .None, .None)? } catch {
+            _ => fail .Bad { message: "swap failed (docx paragraphs only)" }
+        }
+        return mcp.Tool.Result.text("ok")
+    }
+    if name == "dump_document" {
+        let a = decode_arg<FileArg>(raw)?
+        let body = try { office_blood.dump.dump_file(a.file)? } catch {
+            _ => fail .Bad { message: "dump failed" }
+        }
+        return mcp.Tool.Result.text(body)
+    }
+    if name == "merge_document" {
+        let a = decode_arg<MergeArg>(raw)?
+        let vars = try { office_blood.parse_data_vars(a.data)? } catch {
+            _ => fail .Bad { message: "invalid data JSON" }
+        }
+        let n = try { office_blood.merge_apply(a.template, a.out, vars)? } catch {
+            std.sys.IoError { .. } => fail .Bad { message: "cannot read/write files" },
+            _ => fail .Bad { message: "merge failed" }
+        }
+        return mcp.Tool.Result.text("merged $n placeholder occurrence(s)")
+    }
+    if name == "query_elements" {
+        let a = decode_arg<QueryArg>(raw)?
+        let body = try { office_blood.query.query_file(a.file, a.sel)? } catch {
+            std.sys.IoError { .. } => fail .Bad { message: "cannot read file" },
+            office_blood.AppError.BadSelector { .. } => fail .Bad { message: "bad selector" },
+            office_blood.AppError.UnknownKind { .. } => fail .Bad { message: "unrecognized file type" },
+            _ => fail .Bad { message: "query failed" }
+        }
+        return mcp.Tool.Result.text(body)
+    }
+    if name == "validate_document" {
+        let a = decode_arg<FileArg>(raw)?
+        let body = try { office_blood.query.validate_file(a.file)? } catch {
+            std.sys.IoError { .. } => fail .Bad { message: "cannot read file" },
+            _ => fail .Bad { message: "validation failed" }
+        }
+        return mcp.Tool.Result.text(body)
+    }
+    fail .Bad { message: "unknown tool '$name'" }
+}
+
+/// Run the MCP stdio server until stdin closes.
+pub fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let catalog = mcp.Catalog.new(
+            tools: [
+                mcp.Tool.new("read_document", "Read content from a .docx/.xlsx/.pptx file as text, markdown, html or tsv", mcp.Schema.parse(READ_SCHEMA)?),
+                mcp.Tool.new("document_info", "Show structure info: paragraphs/tables, sheets/formulas, slides", mcp.Schema.parse(INFO_SCHEMA)?),
+                mcp.Tool.new("create_document", "Create a .docx/.xlsx/.pptx from simple text (markdown-ish / TSV / slide lines)", mcp.Schema.parse(CREATE_SCHEMA)?),
+                mcp.Tool.new("list_elements", "List addressable elements with indices (p[i], cells, slides)", mcp.Schema.parse(LIST_SCHEMA)?),
+                mcp.Tool.new("set_element", "Replace element text: target like p[3], B2, slide[0].title, slide[1].body[0]", mcp.Schema.parse(SET_SCHEMA)?),
+                mcp.Tool.new("add_element", "Append: docx paragraph (heading optional), xlsx row (tab-separated), pptx slide", mcp.Schema.parse(ADD_SCHEMA)?),
+                mcp.Tool.new("remove_element", "Remove a docx paragraph or empty an xlsx cell", mcp.Schema.parse(REMOVE_SCHEMA)?),
+                mcp.Tool.new("move_element", "Move a docx paragraph after another (p[i] paths)", mcp.Schema.parse(MOVE_SCHEMA)?),
+                mcp.Tool.new("swap_elements", "Swap the contents of two docx paragraphs (p[i] paths)", mcp.Schema.parse(MOVE_SCHEMA)?),
+                mcp.Tool.new("dump_document", "Serialize a document to a JSONL script (one line per block/sheet/slide)", mcp.Schema.parse(DUMP_SCHEMA)?),
+                mcp.Tool.new("merge_document", "Replace {{key}} placeholders in a template using a JSON data object", mcp.Schema.parse(MERGE_SCHEMA)?),
+                mcp.Tool.new("query_elements", "Select elements with selectors and print their edit paths (docx p~/bold/tbl, xlsx cell/formula/bold/row, pptx slide/title/body)", mcp.Schema.parse(QUERY_SCHEMA)?),
+                mcp.Tool.new("validate_document", "Structural validation: container integrity, required parts, XML well-formedness, content-type coverage", mcp.Schema.parse(VALIDATE_SCHEMA)?),
+            ],
+        )?
+        let session = mcp.Session.new(mcp.Session.Config.new("office-blood", "0.1.3"), catalog)?
+        let runner = mcp.stdio.Runner.new()
+        while runner.next(mut session)? is .Some(event) {
+            match move event {
+                .CallTool { call } => {
+                    let cid = call.id
+                    let nm = call.name
+                    let raw = call.arguments_raw
+                    let out = try { dispatch(nm, raw)? } catch {
+                        AgentError.Bad { message } => mcp.Tool.Result.error(message)
+                    }
+                    let _ = session.reply_tool(cid, out)
+                },
+                _ => ()
+            }
+        }
+        0
+    } catch {
+        mcp.Error { message, .. } => {
+            std.sys.Stdio.eprintln("office-blood mcp: $message")
+            1
+        },
+        mcp.stdio.Error { message, .. } => {
+            std.sys.Stdio.eprintln("office-blood mcp: $message")
+            1
+        },
+    }
+}
+
+test "dispatch reads a real document" {
+    provide { std.sys.Host } {
+        let r = dispatch("read_document", "{\"file\":\"real.docx\",\"format\":\"markdown\"}")?
+        assert r.status is .Ok
+        let c0 = r.content.get_cloned(0)
+        if c0 is .Some(mcp.Content.Text { text }) {
+            assert office_blood.text_has(text, "# 真实文档测试")
+        } else {
+            assert false
+        }
+    }
+}
+
+test "dispatch query_elements and validate_document" {
+    provide { std.sys.Host } {
+        let r = dispatch("query_elements", "{\"file\":\"real.pptx\",\"sel\":\"slide\"}")?
+        assert r.status is .Ok
+        let c0 = r.content.get_cloned(0)
+        if c0 is .Some(mcp.Content.Text { text }) {
+            assert office_blood.text_has(text, "slide[0]")
+        } else {
+            assert false
+        }
+        let v = dispatch("validate_document", "{\"file\":\"real.docx\"}")?
+        assert v.status is .Ok
+        let c1 = v.content.get_cloned(0)
+        if c1 is .Some(mcp.Content.Text { text }) {
+            assert office_blood.text_has(text, "ok")
+        } else {
+            assert false
+        }
+    }
+}
+
+test "dispatch set_element edits through the MCP layer" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("m.md", "# 标题\n\n正文\n")?
+        office_blood.create_from_text("docx", "m.docx", "# 标题\n\n正文\n")?
+        let r = dispatch("set_element", "{\"file\":\"m.docx\",\"target\":\"p[0]\",\"value\":\"新标题\"}")?
+        assert r.status is .Ok
+        let text = office_blood.read_doc("m.docx", "markdown")?
+        assert office_blood.text_has(text, "# 新标题")
+    }
+}
+
+test "dispatch fails on bad arguments and unknown tools (run() maps them to error results)" {
+    provide { std.sys.Host } {
+        let r = try { dispatch("read_document", "{not json")? } catch { AgentError.Bad { .. } => mcp.Tool.Result.error("invalid") }
+        assert r.status is .Error
+        let r2 = try { dispatch("no_such_tool", "{}")? } catch { AgentError.Bad { .. } => mcp.Tool.Result.error("unknown") }
+        assert r2.status is .Error
+    }
+}

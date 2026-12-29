@@ -1,0 +1,386 @@
+// Dump/replay: serialize a document to a JSON Lines script and rebuild it.
+// One header line {"format":...}, then one line per block/sheet/slide —
+// the same "documents as code" idea as OfficeCLI's dump/batch, in a
+// streaming-friendly format agents can append to.
+namespace office_blood.dump
+
+@derive(std.Json)
+pub struct RunJ {
+    pub text: str,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+@derive(std.Json)
+pub struct ParaJ {
+    pub style: str,
+    pub runs: Vec<RunJ>,
+    pub list: bool,
+    pub list_level: u64,
+}
+
+@derive(std.Json)
+pub struct BlockJ {
+    pub kind: str,
+    pub style: str,
+    pub runs: Vec<RunJ>,
+    pub rows: Vec<Vec<Vec<ParaJ>>>,
+    pub list: bool,
+    pub list_level: u64,
+}
+
+@derive(std.Json)
+pub struct CellJ {
+    pub text: str,
+    pub number: bool,
+    pub formula: str,
+    pub bold: bool,
+}
+
+@derive(std.Json)
+pub struct SheetJ {
+    pub name: str,
+    pub rows: Vec<Vec<CellJ>>,
+}
+
+@derive(std.Json)
+pub struct SlideJ {
+    pub title: str,
+    pub body: Vec<str>,
+    pub notes: str,
+}
+
+@derive(std.Json)
+pub struct FormatJ {
+    pub format: str,
+}
+
+fn run_json(r: office_blood.docx.Run) -> str {
+    let b = if r.bold { "true" } else { "false" }
+    let i = if r.italic { "true" } else { "false" }
+    "{\"text\":\"${office_blood.json_esc(r.text)}\",\"bold\":$b,\"italic\":$i}"
+}
+
+fn para_json(p: office_blood.docx.Para) -> str {
+    let s: str = "{\"style\":\"${office_blood.json_esc(p.style)}\",\"runs\":["
+    let first = true
+    for r in p.runs {
+        if !first { s.push(",") }
+        first = false
+        s.push(run_json(r))
+    }
+    s.push("],\"list\":")
+    s.push(if p.list { "true" } else { "false" })
+    s.push(",\"list_level\":${p.list_level}")
+    s.push("}")
+    s
+}
+
+fn runs_json(runs: Vec<office_blood.docx.Run>) -> str {
+    let s: str = "["
+    let first = true
+    for r in runs {
+        if !first { s.push(",") }
+        first = false
+        s.push(run_json(r))
+    }
+    s.push("]")
+    s
+}
+
+pub fn dump_blocks(blocks: Vec<office_blood.docx.Block>) -> str {
+    let out: str = "{\"format\":\"docx\"}\n"
+    for b in blocks {
+        match b {
+            office_blood.docx.Block.Para { para } => {
+                out.push("{\"kind\":\"para\",\"style\":\"${office_blood.json_esc(para.style)}\",\"runs\":")
+                out.push(runs_json(para.runs))
+                out.push(",\"list\":")
+                out.push(if para.list { "true" } else { "false" })
+                out.push(",\"list_level\":${para.list_level}")
+                out.push(",\"rows\":[]}\n")
+            },
+            office_blood.docx.Block.Table { table } => {
+                out.push("{\"kind\":\"table\",\"style\":\"\",\"runs\":[],\"list\":false,\"list_level\":0,\"rows\":[")
+                let ri = true
+                for row in table.rows {
+                    if !ri { out.push(",") }
+                    ri = false
+                    out.push("[")
+                    let ci = true
+                    for cell in row {
+                        if !ci { out.push(",") }
+                        ci = false
+                        out.push("[")
+                        let pi = true
+                        for p in cell {
+                            if !pi { out.push(",") }
+                            pi = false
+                            out.push(para_json(p))
+                        }
+                        out.push("]")
+                    }
+                    out.push("]")
+                }
+                out.push("]}\n")
+            },
+        }
+    }
+    out
+}
+
+fn cell_json(c: office_blood.xlsx.Cell) -> str {
+    let n = if c.number { "true" } else { "false" }
+    let b = if c.bold { "true" } else { "false" }
+    "{\"text\":\"${office_blood.json_esc(c.text)}\",\"number\":$n,\"formula\":\"${office_blood.json_esc(c.formula)}\",\"bold\":$b}"
+}
+
+pub fn dump_sheets(sheets: Vec<office_blood.xlsx.Sheet>) -> str {
+    let out: str = "{\"format\":\"xlsx\"}\n"
+    for sh in sheets {
+        out.push("{\"name\":\"${office_blood.json_esc(sh.name)}\",\"rows\":[")
+        let ri = true
+        for row in sh.rows {
+            if !ri { out.push(",") }
+            ri = false
+            out.push("[")
+            let ci = true
+            for c in row {
+                if !ci { out.push(",") }
+                ci = false
+                out.push(cell_json(c))
+            }
+            out.push("]")
+        }
+        out.push("]}\n")
+    }
+    out
+}
+
+pub fn dump_slides(slides: Vec<office_blood.pptx.Slide>) -> str {
+    let out: str = "{\"format\":\"pptx\"}\n"
+    for sl in slides {
+        let body: str = "["
+        let first = true
+        for b in sl.body {
+            if !first { body.push(",") }
+            first = false
+            body.push("\"${office_blood.json_esc(b)}\"")
+        }
+        body.push("]")
+        out.push("{\"title\":\"${office_blood.json_esc(sl.title)}\",\"body\":$body,\"notes\":\"${office_blood.json_esc(sl.notes)}\"}\n")
+    }
+    out
+}
+
+/// Dump any supported document to a JSONL script.
+pub fn dump_file(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, xml.Error, office_blood.AppError } {
+    let bytes = std.sys.Fs.read(file)?
+    let a = zip.Archive.from_bytes(bytes)?
+    let opts = zip.Options.default()
+    let ext = office_blood.ext_of(file)
+    if ext == "docx" {
+        let doc_xml = a.bytes("word/document.xml", opts)?
+        let blocks = office_blood.docx.parse(doc_xml)?
+        dump_blocks(blocks)
+    } else if ext == "xlsx" {
+        let sheets = office_blood.xlsx.parse(a, opts)?
+        dump_sheets(sheets)
+    } else if ext == "pptx" {
+        let slides = office_blood.pptx.parse(a, opts)?
+        dump_slides(slides)
+    } else {
+        fail office_blood.AppError.UnknownKind { path: file.clone() }
+    }
+}
+
+fn runs_from_json(runs: Vec<RunJ>) -> Vec<office_blood.docx.Run> {
+    let out: Vec<office_blood.docx.Run> = []
+    for r in runs {
+        out.push(office_blood.docx.Run { text: r.text.clone(), bold: r.bold, italic: r.italic, image: "", css: "", href: "" })
+    }
+    out
+}
+
+fn paras_from_json(paras: Vec<ParaJ>) -> Vec<office_blood.docx.Para> {
+    let out: Vec<office_blood.docx.Para> = []
+    for p in paras {
+        out.push(office_blood.docx.Para { span: 1, vertical: "", align: "", style: p.style.clone(), runs: runs_from_json(p.runs), list: p.list, list_level: p.list_level })
+    }
+    out
+}
+
+/// Rebuild a document from a JSONL dump script.
+pub fn replay(script: str, out: str) needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, std.json.Bad, office_blood.AppError } {
+    let fmt: str = ""
+    let rest: Vec<str> = []
+    for line in script.lines() {
+        let t = line.trim()
+        if t.is_empty() {
+            // skip
+        } else if fmt.is_empty() {
+            let fj = std.json.decode<FormatJ>(t)?
+            fmt = fj.format
+        } else {
+            rest.push(line.clone())
+        }
+    }
+    if fmt == "opc-parts-v1" {
+        let bytes = replay_parts(rest)?
+        std.sys.Fs.write(out,bytes)?
+    } else if fmt == "docx" {
+        let blocks: Vec<office_blood.docx.Block> = []
+        for line in rest {
+            let bj = std.json.decode<BlockJ>(line)?
+            if bj.kind == "para" {
+                blocks.push(office_blood.docx.Block.Para { para: office_blood.docx.Para { span: 1, vertical: "", align: "", style: bj.style, runs: runs_from_json(bj.runs), list: bj.list, list_level: bj.list_level } })
+            } else if bj.kind == "table" {
+                let rows: Vec<Vec<Vec<office_blood.docx.Para>>> = []
+                for row in bj.rows {
+                    let cells: Vec<Vec<office_blood.docx.Para>> = []
+                    for cell in row {
+                        cells.push(paras_from_json(cell))
+                    }
+                    rows.push(cells)
+                }
+                blocks.push(office_blood.docx.Block.Table { table: office_blood.docx.Table { rows: rows } })
+            }
+        }
+        let bytes = office_blood.docx.build(blocks)?
+        std.sys.Fs.write(out, bytes)?
+    } else if fmt == "xlsx" {
+        let sheets: Vec<office_blood.xlsx.Sheet> = []
+        for line in rest {
+            let sj = std.json.decode<SheetJ>(line)?
+            let rows: Vec<Vec<office_blood.xlsx.Cell>> = []
+            for row in sj.rows {
+                let cells: Vec<office_blood.xlsx.Cell> = []
+                for c in row {
+                    cells.push(office_blood.xlsx.Cell { resolved: false, xf: 0, text: c.text.clone(), number: c.number, formula: c.formula.clone(), bold: c.bold })
+                }
+                rows.push(cells)
+            }
+            sheets.push(office_blood.xlsx.Sheet { name: sj.name, rows: rows, merges: [] })
+        }
+        let bytes = office_blood.xlsx.build(sheets)?
+        std.sys.Fs.write(out, bytes)?
+    } else if fmt == "pptx" {
+        let slides: Vec<office_blood.pptx.Slide> = []
+        for line in rest {
+            let slj = std.json.decode<SlideJ>(line)?
+            slides.push(office_blood.pptx.Slide { tables: [], title: slj.title, body: slj.body, notes: slj.notes })
+        }
+        let bytes = office_blood.pptx.build(slides)?
+        std.sys.Fs.write(out, bytes)?
+    } else {
+        fail office_blood.AppError.UnknownFormat { format: fmt }
+    }
+}
+
+test "docx dump/replay round-trips through markdown" {
+    provide { std.sys.MemFs } {
+        let src = "# 标题\n\n正文 **粗**\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"
+        office_blood.create_from_text("docx", "d.docx", src)?
+        let script = dump_file("d.docx")?
+        assert office_blood.text_has(script, "{\"format\":\"docx\"}")
+        replay(script, "d2.docx")?
+        let t1 = office_blood.read_doc("d.docx", "markdown")?
+        let t2 = office_blood.read_doc("d2.docx", "markdown")?
+        assert t1 == t2
+        assert office_blood.text_has(t2, "# 标题")
+        assert office_blood.text_has(t2, "**粗**")
+        assert office_blood.text_has(t2, "| 1 | 2 |")
+    }
+}
+
+test "xlsx dump/replay keeps bold and formulas" {
+    provide { std.sys.MemFs } {
+        // build a workbook with a bold cell and a formula cell inside MemFs
+        let rows: Vec<Vec<office_blood.xlsx.Cell>> = []
+        let row0: Vec<office_blood.xlsx.Cell> = []
+        row0.push(office_blood.xlsx.Cell { resolved: false, xf: 0, text: "粗", number: false, formula: "", bold: true })
+        row0.push(office_blood.xlsx.Cell { resolved: false, xf: 0, text: "=A1+1", number: false, formula: "A1+1", bold: false })
+        rows.push(row0)
+        let sheets: Vec<office_blood.xlsx.Sheet> = []
+        sheets.push(office_blood.xlsx.Sheet { name: "S", rows: rows, merges: [] })
+        let bytes = office_blood.xlsx.build(sheets)?
+        std.sys.Fs.write("b.xlsx", bytes)?
+        let script = dump_file("b.xlsx")?
+        assert office_blood.text_has(script, "\"bold\":true")
+        assert office_blood.text_has(script, "\"formula\":\"A1+1\"")
+        replay(script, "b2.xlsx")?
+        let md1 = office_blood.read_doc("b.xlsx", "markdown")?
+        let md2 = office_blood.read_doc("b2.xlsx", "markdown")?
+        assert md1 == md2
+        assert office_blood.text_has(md2, "**粗**")
+    }
+}
+
+test "pptx dump/replay round-trips" {
+    provide { std.sys.MemFs } {
+        office_blood.create_from_text("pptx", "p.pptx", "# 首页\n\n要点一\n要点二\n")?
+        let script = dump_file("p.pptx")?
+        replay(script, "p2.pptx")?
+        let t1 = office_blood.read_doc("p.pptx", "text")?
+        let t2 = office_blood.read_doc("p2.pptx", "text")?
+        assert t1 == t2
+        assert office_blood.text_has(t2, "首页")
+    }
+}
+@derive(std.Json)
+struct PartJ {
+    path: str,
+    encoding: str,
+    data: str,
+}
+
+/// Package-level JSONL for retaining parts outside the semantic document model.
+pub fn dump_parts(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, zip.Error } {
+    let a = zip.Archive.from_bytes(std.sys.Fs.read(file)?)?
+    let opts = zip.Options.default()
+    let out: str = "{\"format\":\"opc-parts-v1\"}\n"
+    for e in zip.Archive.entries(a) {
+        let bytes = a.bytes(e.path,opts)?
+        let encoding: str = "base64"
+        let data: str = ""
+        if e.path.ends_with(".xml") || e.path.ends_with(".rels") {
+            let value: Option<str> = try { .Some(std.text.from_utf8_slice(bytes.view_of())?) } catch { std.Malformed { .. } => .None }
+            if value is .Some(t) { data = office_blood.json_esc(t); encoding = "utf8" }
+        }
+        if encoding == "base64" {
+            std.enc.push_base64(mut data,bytes.view_of(),bytes.len(),std.enc.Base64.Standard)
+        }
+        out.push("{\"path\":\"${office_blood.json_esc(e.path)}\",\"encoding\":\"${encoding}\",\"data\":\"${data}\"}\n")
+    }
+    out
+}
+
+fn replay_parts(lines: Vec<str>) -> Vec<u8> fails { zip.Error, std.json.Bad, office_blood.AppError } {
+    let a = zip.Archive.new()
+    for line in lines {
+        let p = std.json.decode<PartJ>(line)?
+        if p.path.is_empty() || p.path.starts_with("/") || p.path.contains("\\") || p.path.starts_with("../") || p.path.contains("/../") || a.find(p.path) is .Some(_) {
+            fail office_blood.AppError.UnknownFormat { format: "invalid or duplicate OPC path" }
+        }
+        if p.encoding == "utf8" {
+            a.put(p.path,std.bytes.of_str(p.data),.Deflated)?
+        } else if p.encoding == "base64" {
+            let bytes: buf<u8> = std.buf.new<u8>()
+            try { std.enc.base64_decode_with(p.data,.Standard,.Strict,mut bytes)? } catch {
+                _ => fail office_blood.AppError.UnknownFormat { format: "invalid base64" },
+            }
+            a.put(p.path,bytes.view_of(),.Deflated)?
+        } else { fail office_blood.AppError.UnknownFormat { format: p.encoding } }
+    }
+    if a.find("[Content_Types].xml") is .None { fail office_blood.AppError.UnknownFormat { format: "missing content types" } }
+    zip.Archive.to_bytes(a)
+}
+
+test "package replay rejects duplicate paths and invalid payloads" {
+    let entry = r#"{"path":"[Content_Types].xml","encoding":"utf8","data":"<Types/>"}"#
+    let duplicate: Vec<str> = [entry.clone(),entry.clone()]
+    let invalid: Vec<str> = [entry.clone(),r#"{"path":"image.png","encoding":"base64","data":"!"}"#]
+    let repeated = try { let _ = replay_parts(duplicate)?; false } catch { office_blood.AppError.UnknownFormat { .. } => true, _ => ? }
+    let corrupt = try { let _ = replay_parts(invalid)?; false } catch { office_blood.AppError.UnknownFormat { .. } => true, _ => ? }
+    assert repeated && corrupt
+}

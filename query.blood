@@ -1,0 +1,358 @@
+// query.blood — selector-based element queries and structural validation.
+// Selectors are a practical subset of OfficeCLI's CSS-like syntax, chosen so
+// that query output feeds directly into `edit` paths.
+namespace office_blood.query
+
+fn ext_of(path: str) -> str {
+    let n = path.len()
+    let i: i64 = n.to_i64() - 1
+    while i >= 0 {
+        if path.byte(i.to_u64()) == 46 {
+            return path[(i.to_u64() + 1)..].clone()
+        }
+        i -= 1
+    }
+    ""
+}
+
+fn para_preview(p: office_blood.docx.Para) -> str {
+    let s: str = ""
+    for r in p.runs { s.push(r.text) }
+    office_blood.truncate_chars(s, 60)
+}
+
+fn contains_sel(sel: str, kind: str) -> Option<str> {
+    // "p~/text/" -> Some("text") when sel starts with kind + "~/"
+    let head = "${kind}~/"
+    if !sel.starts_with(head) { return .None }
+    let end = sel.find_from("/", head.len()) ?? std.u64.MAX
+    if end == std.u64.MAX { return .None }
+    .Some(sel[head.len()..end].clone())
+}
+
+fn index_sel(sel: str, kind: str) -> Option<u64> {
+    // "p[3]" -> Some(3)
+    let head = "${kind}["
+    if !sel.starts_with(head) { return .None }
+    let end = sel.find_from("]", head.len()) ?? std.u64.MAX
+    if end == std.u64.MAX { return .None }
+    .Some(std.num.parse_u64(sel[head.len()..end]) ?? 0)
+}
+
+pub fn query_docx(blocks: Vec<office_blood.docx.Block>, sel: str) -> str fails { office_blood.AppError } {
+    let out: str = ""
+    if sel == "tbl" || sel.starts_with("tbl[") {
+        let ti: u64 = 0
+        for b in blocks {
+            if b is office_blood.docx.Block.Table { table } {
+                let cols: u64 = 0
+                for row in table.rows { if row.len() > cols { cols = row.len() } }
+                out.push("tbl[$ti]: ${table.rows.len()} rows x $cols cols\n")
+                ti += 1
+            }
+        }
+        if ti == 0 { out.push("(no tables)\n") }
+        return out
+    }
+    if sel == "bold" {
+        let pi: u64 = 0
+        for b in blocks {
+            if b is office_blood.docx.Block.Para { para } {
+                let has_bold = false
+                for r in para.runs { if r.bold { has_bold = true } }
+                if has_bold {
+                    out.push("p[$pi] (${office_blood.truncate_chars(para_preview(para), 40)}): bold\n")
+                }
+                pi += 1
+            }
+        }
+        return out
+    }
+    if sel == "list" {
+        let pi: u64 = 0
+        for b in blocks {
+            if b is office_blood.docx.Block.Para { para } {
+                if para.list { out.push("p[$pi] (${para_preview(para)}): list level ${para.list_level}\n") }
+                pi += 1
+            }
+        }
+        return out
+    }
+    if contains_sel(sel, "p") is .Some(sub) {
+        let pi: u64 = 0
+        for b in blocks {
+            if b is office_blood.docx.Block.Para { para } {
+                let text: str = ""
+                for r in para.runs { text.push(r.text) }
+                if office_blood.text_has(text, sub) { out.push("p[$pi] (${para_preview(para)})\n") }
+                pi += 1
+            }
+        }
+        return out
+    }
+    if index_sel(sel, "p") is .Some(idx) {
+        let pi: u64 = 0
+        for b in blocks {
+            if b is office_blood.docx.Block.Para { para } {
+                if pi == idx {
+                    let style = if para.style.is_empty() { "" } else { " (${para.style})" }
+                    out.push("p[$pi]$style: ${para_preview(para)}\n")
+                    return out
+                }
+                pi += 1
+            }
+        }
+        fail office_blood.AppError.BadSelector { sel: sel.clone() }
+    }
+    if sel == "p" {
+        let pi: u64 = 0
+        for b in blocks {
+            if b is office_blood.docx.Block.Para { para } {
+                let style = if para.style.is_empty() { "" } else { " (${para.style})" }
+                out.push("p[$pi]$style: ${para_preview(para)}\n")
+                pi += 1
+            }
+        }
+        return out
+    }
+    fail office_blood.AppError.BadSelector { sel: sel.clone() }
+}
+
+
+pub fn query_xlsx(sheets: Vec<office_blood.xlsx.Sheet>, sel: str) -> str fails { office_blood.AppError } {
+    let out: str = ""
+    if sel == "sheet" {
+        for i in 0..sheets.len() {
+            let sh = sheets.get_cloned(i) ?? office_blood.xlsx.Sheet { name: "", rows: [], merges: [] }
+            let cols: u64 = 0
+            for row in sh.rows { if row.len() > cols { cols = row.len() } }
+            out.push("sheet[$i] '${sh.name}': ${sh.rows.len()} rows x $cols cols\n")
+        }
+        return out
+    }
+    if sel == "bold" || sel == "formula" || sel == "cell" {
+        for si in 0..sheets.len() {
+            let sh = sheets.get_cloned(si) ?? office_blood.xlsx.Sheet { name: "", rows: [], merges: [] }
+            let ri: u64 = 0
+            for row in sh.rows {
+                let ci: u64 = 0
+                for c in row {
+                    let hit = false
+                    let tag = ""
+                    if sel == "cell" && !c.text.is_empty() { hit = true; tag = "" }
+                    if sel == "bold" && c.bold { hit = true; tag = " bold" }
+                    if sel == "formula" && !c.formula.is_empty() { hit = true; tag = " =${c.formula}" }
+                    if hit {
+                        let ref_name = "${office_blood.xlsx.col_letters(ci)}${ri + 1}"
+                        out.push("sheet[$si]!$ref_name$tag: ${office_blood.truncate_chars(c.text, 40)}\n")
+                    }
+                    ci += 1
+                }
+                ri += 1
+            }
+        }
+        return out
+    }
+    if index_sel(sel, "row") is .Some(idx) {
+        // 1-based Excel-style row number on the first sheet
+        let sh = sheets.get_cloned(0) ?? office_blood.xlsx.Sheet { name: "", rows: [], merges: [] }
+        if idx == 0 || idx > sh.rows.len() { fail office_blood.AppError.BadSelector { sel: sel.clone() } }
+        let row = sh.rows.get_cloned(idx - 1) ?? []
+        let ci: u64 = 0
+        for c in row {
+            if !c.text.is_empty() {
+                let ref_name = "${office_blood.xlsx.col_letters(ci)}$idx"
+                out.push("sheet[0]!$ref_name: ${c.text}\n")
+            }
+            ci += 1
+        }
+        return out
+    }
+    if sel.starts_with("cell[") {
+        let end = sel.find_from("]", 0) ?? std.u64.MAX
+        if end == std.u64.MAX { fail office_blood.AppError.BadSelector { sel: sel.clone() } }
+        let ref_name = sel[5..end]
+        let sh = sheets.get_cloned(0) ?? office_blood.xlsx.Sheet { name: "", rows: [], merges: [] }
+        let col = office_blood.xlsx.ref_col(ref_name)
+        let rownum = office_blood.xlsx.ref_row(ref_name)
+        let rowv = sh.rows.get_cloned(rownum) ?? []
+        let c = rowv.get_cloned(col) ?? office_blood.xlsx.Cell { resolved: false, xf: 0, text: "", number: false, formula: "", bold: false }
+        let f = if c.formula.is_empty() { "" } else { " =${c.formula}" }
+        out.push("sheet[0]!$ref_name$f: ${c.text}\n")
+        return out
+    }
+    fail office_blood.AppError.BadSelector { sel: sel.clone() }
+}
+
+pub fn query_pptx(slides: Vec<office_blood.pptx.Slide>, sel: str) -> str fails { office_blood.AppError } {
+    let out: str = ""
+    if sel == "slide" {
+        for i in 0..slides.len() {
+            let sl = slides.get_cloned(i) ?? office_blood.pptx.Slide { tables: [], title: "", body: [], notes: "" }
+            out.push("slide[$i]")
+            if !sl.title.is_empty() { out.push(" (${office_blood.truncate_chars(sl.title, 40)})") }
+            out.push(": ${sl.body.len()} body paragraphs\n")
+        }
+        return out
+    }
+    if index_sel(sel, "slide") is .Some(idx) {
+        let sl = slides.get_cloned(idx) ?? office_blood.pptx.Slide { tables: [], title: "", body: [], notes: "" }
+        out.push("slide[$idx].title: ${sl.title}\n")
+        let bi: u64 = 0
+        for line in sl.body {
+            out.push("slide[$idx].body[$bi]: $line\n")
+            bi += 1
+        }
+        if !sl.notes.is_empty() {
+            out.push("slide[$idx].notes: ${office_blood.truncate_chars(sl.notes, 80)}\n")
+        }
+        return out
+    }
+    if sel == "title" {
+        for i in 0..slides.len() {
+            let sl = slides.get_cloned(i) ?? office_blood.pptx.Slide { tables: [], title: "", body: [], notes: "" }
+            out.push("slide[$i].title: ${office_blood.truncate_chars(sl.title, 60)}\n")
+        }
+        return out
+    }
+    if contains_sel(sel, "title") is .Some(sub) {
+        for i in 0..slides.len() {
+            let sl = slides.get_cloned(i) ?? office_blood.pptx.Slide { tables: [], title: "", body: [], notes: "" }
+            if office_blood.text_has(sl.title, sub) { out.push("slide[$i].title: ${sl.title}\n") }
+        }
+        return out
+    }
+    if sel == "body" {
+        for i in 0..slides.len() {
+            let sl = slides.get_cloned(i) ?? office_blood.pptx.Slide { tables: [], title: "", body: [], notes: "" }
+            let bi: u64 = 0
+            for line in sl.body {
+                out.push("slide[$i].body[$bi]: $line\n")
+                bi += 1
+            }
+        }
+        return out
+    }
+    fail office_blood.AppError.BadSelector { sel: sel.clone() }
+}
+
+pub fn query_file(file: str, sel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, xml.Error, office_blood.AppError, std.Malformed } {
+    let bytes = std.sys.Fs.read(file)?
+    let a = zip.Archive.from_bytes(bytes)?
+    let opts = zip.Options.default()
+    let ext = ext_of(file)
+    if ext == "docx" {
+        let blocks = office_blood.docx.read_package(a,opts,false)?
+        return query_docx(blocks, sel)?
+    } else if ext == "xlsx" {
+        let sheets = office_blood.xlsx.parse(a, opts)?
+        return query_xlsx(sheets, sel)?
+    } else if ext == "pptx" {
+        let slides = office_blood.pptx.parse(a, opts)?
+        return query_pptx(slides, sel)?
+    }
+    fail office_blood.AppError.UnknownKind { path: file.clone() }
+}
+
+// ── structural validate ──────────────────────────────────────────────
+
+fn scan_part(b: [u8]) -> bool fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(b)
+    s.finish()
+    loop {
+        match s.next()? {
+            .Token { .. } => {},
+            .NeedMore | .Eof => break,
+        }
+    }
+    true
+}
+
+pub fn validate_file(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, xml.Error, std.Malformed } {
+    let bytes = std.sys.Fs.read(file)?
+    let a = zip.Archive.from_bytes(bytes)?
+    let opts = zip.Options.default()
+    let ext = ext_of(file)
+    let problems: Vec<str> = []
+    let nparts: u64 = 0
+    let nxml: u64 = 0
+    // CRC-check every entry; scan XML parts; collect names
+    let names: Vec<str> = []
+    for e in zip.Archive.entries(a) {
+        names.push(e.path.clone())
+        nparts += 1
+        let b = a.bytes(e.path, opts)?
+        if e.path.ends_with(".xml") || e.path.ends_with(".rels") {
+            nxml += 1
+            let ok = scan_part(b.view_of()) ?? false
+            if !ok { problems.push("XML not well-formed: ${e.path}") }
+        }
+    }
+    // required parts
+    let required: Vec<str> = []
+    if ext == "docx" {
+        required.push("[Content_Types].xml")
+        required.push("_rels/.rels")
+        required.push("word/document.xml")
+    } else if ext == "xlsx" {
+        required.push("[Content_Types].xml")
+        required.push("_rels/.rels")
+        required.push("xl/workbook.xml")
+    } else if ext == "pptx" {
+        required.push("[Content_Types].xml")
+        required.push("_rels/.rels")
+        required.push("ppt/presentation.xml")
+    }
+    for req in required {
+        if a.find(req) is .None { problems.push("missing required part: $req") }
+    }
+    // content-type coverage
+    if a.find("[Content_Types].xml") is .Some(_) {
+        let ct = a.bytes("[Content_Types].xml", opts)?
+        let defaults: Vec<str> = []
+        let overrides: Vec<str> = []
+        let sc = xml.Scanner.new()
+        sc.push(ct.view_of())
+        sc.finish()
+        loop {
+            match sc.next()? {
+                .Token { token } => {
+                    let buf = sc.buffer()
+                    let kind = token.kind
+                    if kind is .StartTag | .EmptyTag {
+                        if token.named(buf, "Default") {
+                            let v = token.attr(buf, "Extension")
+                            if v is .Some(at) { defaults.push(at.value(buf)) }
+                        } else if token.named(buf, "Override") {
+                            let v = token.attr(buf, "PartName")
+                            if v is .Some(at) { overrides.push(at.value(buf)) }
+                        }
+                    }
+                },
+                .NeedMore | .Eof => break,
+            }
+        }
+        for name in names {
+            let covered = false
+            for o in overrides {
+                if o == "/$name" { covered = true }
+            }
+            if !covered {
+                let extension = ext_of(name)
+                for d in defaults {
+                    if d == extension { covered = true }
+                }
+            }
+            if !covered { problems.push("no content type covers: $name") }
+        }
+    }
+    if problems.is_empty() {
+        return "ok: $nparts parts ($nxml XML scanned), required parts present, content types covered"
+    }
+    let out: str = "problems found:\n"
+    for p in problems {
+        out.push("- $p\n")
+    }
+    out
+}

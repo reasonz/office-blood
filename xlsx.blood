@@ -1,0 +1,1342 @@
+// Spreadsheet model: parse OOXML spreadsheets (.xlsx), render to
+// TSV/Markdown/HTML, and build minimal .xlsx files (inline strings).
+namespace office_blood.xlsx
+
+@derive(std.Eq, std.Ord)
+pub struct Cell {
+    pub resolved: bool,
+    pub xf: u64,
+    pub text: str,
+    pub number: bool,
+    pub formula: str,
+    pub bold: bool,
+}
+
+pub struct Sheet {
+    pub name: str,
+    pub rows: Vec<Vec<Cell>>,
+    pub merges: Vec<str>,
+}
+
+@derive(std.Eq, std.Ord)
+priv struct Placed {
+    pub row: u64,
+    pub col: u64,
+    pub cell: Cell,
+}
+
+priv struct SheetRef {
+    pub name: str,
+    pub rid: str,
+}
+
+const STYLES_XML: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"1\"><fill><patternFill patternType=\"none\"/></fill></fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"2\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/><xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"/></cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>"
+
+const RELS_ROOT: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+
+fn empty() -> Cell {
+    Cell { resolved: false, xf: 0, text: "", number: false, formula: "", bold: false }
+}
+
+// Bold flag per cellXfs entry, from xl/styles.xml (fonts -> fontId per xf).
+fn parse_styles_bold(xml_bytes: [u8]) -> Vec<bool> fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(xml_bytes)
+    s.finish()
+    let font_bold: Vec<bool> = []
+    let xf_bold: Vec<bool> = []
+    let in_fonts = false
+    let in_cell_xfs = false
+    let cur_font_bold = false
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let buf = s.buffer()
+                let kind = token.kind
+                if kind is .StartTag {
+                    if token.named(buf, "fonts") { in_fonts = true }
+                    else if token.named(buf, "cellXfs") { in_cell_xfs = true }
+                    else if in_fonts && token.named(buf, "font") { cur_font_bold = false }
+                } else if kind is .EndTag {
+                    if token.named(buf, "fonts") { in_fonts = false }
+                    else if token.named(buf, "cellXfs") { in_cell_xfs = false }
+                    else if in_fonts && token.named(buf, "font") { font_bold.push(cur_font_bold) }
+                }
+                // <b/> and <b val="1"/> are self-closing: check both kinds
+                if kind is .StartTag | .EmptyTag {
+                    if in_fonts && token.named(buf, "b") {
+                        let a = token.attr(buf, "val")
+                        if a is .Some(at) {
+                            let v = at.value(buf)
+                            cur_font_bold = !(v == "0" || v == "false")
+                        } else { cur_font_bold = true }
+                    } else if in_cell_xfs && token.named(buf, "xf") {
+                        let a = token.attr(buf, "fontId")
+                        let fid = if a is .Some(at) { std.num.parse_u64(at.value(buf)) ?? 0 } else { 0 }
+                        xf_bold.push(font_bold.get_cloned(fid) ?? false)
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    xf_bold
+}
+
+// "B12" -> column index 1 (0-based)
+pub fn ref_col(r: str) -> u64 {
+    let v: u64 = 0
+    let seen = false
+    for c in r.chars() {
+        if c >= 65 && c <= 90 {
+            v = v * 26 + (c - 64).to_u64()
+            seen = true
+        } else if c >= 97 && c <= 122 {
+            v = v * 26 + (c - 96).to_u64()
+            seen = true
+        } else {
+            break
+        }
+    }
+    if seen { v - 1 } else { 0 }
+}
+
+// "B12" / "12" -> row index 11 (0-based)
+pub fn ref_row(r: str) -> u64 {
+    let v: u64 = 0
+    let seen = false
+    for c in r.chars() {
+        if c >= 48 && c <= 57 {
+            v = v * 10 + (c - 48).to_u64()
+            seen = true
+        }
+    }
+    if !seen || v == 0 { 1 } else { v - 1 }
+}
+
+// 0 -> "A", 25 -> "Z", 26 -> "AA"
+pub fn col_letters(idx: u64) -> str {
+    if idx == 0 { return "A" }
+    let digits: Vec<u64> = []
+    let x: u64 = idx + 1
+    while x > 0 {
+        digits.push((x - 1) % 26)
+        x = (x - 1) / 26
+    }
+    let out: str = ""
+    let i: i64 = digits.len().to_i64() - 1
+    while i >= 0 {
+        out.push_scalar((65 + digits[i.to_u64()]).to_u32())
+        i -= 1
+    }
+    out
+}
+
+fn parse_shared(xml_bytes: [u8]) -> Vec<str> fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(xml_bytes)
+    s.finish()
+    let out: Vec<str> = []
+    let cur: str = ""
+    let in_si = false
+    let in_t = false
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let buf = s.buffer()
+                let kind = token.kind
+                if kind is .StartTag | .EmptyTag {
+                    if token.named(buf, "si") {
+                        if kind is .StartTag {
+                            in_si = true
+                            cur = ""
+                        } else {
+                            out.push("")
+                        }
+                    } else if token.named(buf, "t") {
+                        in_t = kind is .StartTag
+                    }
+                } else if kind is .EndTag {
+                    if token.named(buf, "si") {
+                        if in_si { out.push(cur.clone()) }
+                        in_si = false
+                    } else if token.named(buf, "t") {
+                        in_t = false
+                    }
+                } else if kind is .Text && in_t && in_si {
+                    cur.push(xml.decode(token.content(buf)))
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
+}
+
+fn parse_workbook(xml_bytes: [u8]) -> Vec<SheetRef> fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(xml_bytes)
+    s.finish()
+    let out: Vec<SheetRef> = []
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let buf = s.buffer()
+                if (token.kind is .StartTag | .EmptyTag) && token.named(buf, "sheet") {
+                    let a_name = token.attr(buf, "name")
+                    let a_id = token.attr(buf, "id")
+                    if a_name is .Some(an) && a_id is .Some(ai) {
+                        out.push(SheetRef { name: an.value(buf), rid: ai.value(buf) })
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
+}
+
+fn parse_rels(xml_bytes: [u8]) -> Map<str, str> fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(xml_bytes)
+    s.finish()
+    let m: Map<str, str> = Map.new()
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let buf = s.buffer()
+                if (token.kind is .StartTag | .EmptyTag) && token.named(buf, "Relationship") {
+                    let a_id = token.attr(buf, "Id")
+                    let a_target = token.attr(buf, "Target")
+                    if a_id is .Some(ai) && a_target is .Some(at) {
+                        m.insert(ai.value(buf), at.value(buf))
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    m
+}
+
+fn finish_cell(t: str, text: str, formula: str, bold: bool, shared: Vec<str>) -> Cell {
+    if t == "s" {
+        let idx = std.num.parse_u64(text) ?? 0
+        let v = shared.get_cloned(idx) ?? ""
+        return Cell { resolved: false, xf: 0, text: v, number: false, formula: formula.clone(), bold: bold }
+    }
+    if t == "b" {
+        return Cell { resolved: false, xf: 0, text: if text == "1" { "TRUE" } else { "FALSE" }, number: false, formula: formula.clone(), bold: bold }
+    }
+    if t == "str" || t == "inlineStr" || t == "e" {
+        return Cell { resolved: false, xf: 0, text: text.clone(), number: false, formula: formula.clone(), bold: bold }
+    }
+    Cell { resolved: false, xf: 0, text: text.clone(), number: true, formula: formula.clone(), bold: bold }
+}
+
+fn parse_sheet(xml_bytes: [u8], shared: Vec<str>, bold_xfs: Vec<bool>) -> Vec<Vec<Cell>> fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(xml_bytes)
+    s.finish()
+    let items: Vec<Placed> = []
+    let row_idx: u64 = 0
+    let seq_row: u64 = 0
+    let col_idx: u64 = 0
+    let seq_col: u64 = 0
+    let cur_t: str = ""
+    let cur_text: str = ""
+    let cur_formula: str = ""
+    let cur_s: u64 = 0
+    let in_c = false
+    let in_v = false
+    let in_is_t = false
+    let in_f = false
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let buf = s.buffer()
+                let kind = token.kind
+                if kind is .StartTag | .EmptyTag {
+                    if token.named(buf, "row") {
+                        if kind is .StartTag {
+                            let a = token.attr(buf, "r")
+                            if a is .Some(at) {
+                                row_idx = ref_row(at.value(buf))
+                                seq_row = row_idx + 1
+                            } else {
+                                row_idx = seq_row
+                            }
+                            seq_col = 0
+                            col_idx = 0
+                        }
+                    } else if token.named(buf, "c") {
+                        if kind is .EmptyTag {
+                            // self-closing empty cell: place it right away
+                            let a_r = token.attr(buf, "r")
+                            if a_r is .Some(at) { col_idx = ref_col(at.value(buf)) } else { col_idx = seq_col }
+                            seq_col = col_idx + 1
+                            items.push(Placed { row: row_idx, col: col_idx, cell: empty() })
+                        } else {
+                            in_c = true
+                            cur_text = ""
+                            cur_formula = ""
+                            let a_s = token.attr(buf, "s")
+                            cur_s = if a_s is .Some(at) { std.num.parse_u64(at.value(buf)) ?? 0 } else { 0 }
+                            let a_t = token.attr(buf, "t")
+                            cur_t = if a_t is .Some(at) { at.value(buf) } else { "" }
+                            let a_r = token.attr(buf, "r")
+                            if a_r is .Some(at) { col_idx = ref_col(at.value(buf)) } else { col_idx = seq_col }
+                            seq_col = col_idx + 1
+                        }
+                    } else if token.named(buf, "v") {
+                        in_v = kind is .StartTag
+                    } else if token.named(buf, "t") {
+                        in_is_t = kind is .StartTag
+                    } else if token.named(buf, "f") {
+                        in_f = kind is .StartTag
+                    }
+                } else if kind is .EndTag {
+                    if token.named(buf, "c") {
+                        if in_c {
+                            let cell_bold = bold_xfs.get_cloned(cur_s) ?? false
+                            let cell = finish_cell(cur_t, cur_text, cur_formula, cell_bold, shared)
+                            cell.xf = cur_s
+                            items.push(Placed { row: row_idx, col: col_idx, cell: cell })
+                        }
+                        in_c = false
+                    } else if token.named(buf, "v") {
+                        in_v = false
+                    } else if token.named(buf, "t") {
+                        in_is_t = false
+                    } else if token.named(buf, "f") {
+                        in_f = false
+                    }
+                } else if kind is .Text && (in_v || in_is_t) {
+                    cur_text.push(xml.decode(token.content(buf)))
+                } else if kind is .Text && in_f {
+                    cur_formula.push(xml.decode(token.content(buf)))
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    // Materialize a dense grid: one sort, then a linear walk (O(n log n)).
+    if items.is_empty() { return [] }
+    let sorted: Vec<Placed> = items.clone()
+    sorted.sort_by { a, b => a.cmp(b) }
+    let grid: Vec<Vec<Cell>> = []
+    let cur: Vec<Cell> = []
+    let r: u64 = 0
+    let c: u64 = 0
+    for it in sorted {
+        while r < it.row {
+            grid.push(cur.clone())
+            cur = []
+            c = 0
+            r += 1
+        }
+        while c < it.col {
+            cur.push(empty())
+            c += 1
+        }
+        cur.push(it.cell.clone())
+        c += 1
+    }
+    grid.push(cur)
+    grid
+}
+
+fn sheet_path(target: str, i: u64) -> str {
+    if target.starts_with("/") {
+        return target[1..].clone()
+    }
+    if target.starts_with("xl/") {
+        return target.clone()
+    }
+    "xl/$target"
+}
+
+/// Archive part paths of every sheet, in workbook order.
+pub fn sheet_paths(archive: zip.Archive, opts: zip.Options) -> Vec<str> fails { zip.Error, xml.Error } {
+    let wb = archive.bytes("xl/workbook.xml", opts)?
+    let refs = parse_workbook(wb.view_of())?
+    let targets: Map<str, str> = Map.new()
+    if archive.find("xl/_rels/workbook.xml.rels") is .Some(_) {
+        let rels = archive.bytes("xl/_rels/workbook.xml.rels", opts)?
+        targets = parse_rels(rels.view_of())?
+    }
+    let out: Vec<str> = []
+    for i in 0..refs.len() {
+        let rf = refs.get_cloned(i) ?? SheetRef { name: "", rid: "" }
+        let target = targets.lookup(rf.rid) ?? ""
+        out.push(sheet_path(target, i))
+    }
+    out
+}
+
+/// Parse every sheet of an open .xlsx archive.
+pub fn parse(archive: zip.Archive, opts: zip.Options) -> Vec<Sheet> fails { zip.Error, xml.Error } {
+    let wb = archive.bytes("xl/workbook.xml", opts)?
+    let refs = parse_workbook(wb.view_of())?
+    let targets: Map<str, str> = Map.new()
+    if archive.find("xl/_rels/workbook.xml.rels") is .Some(_) {
+        let rels = archive.bytes("xl/_rels/workbook.xml.rels", opts)?
+        targets = parse_rels(rels.view_of())?
+    }
+    let shared: Vec<str> = []
+    if archive.find("xl/sharedStrings.xml") is .Some(_) {
+        let ss = archive.bytes("xl/sharedStrings.xml", opts)?
+        shared = parse_shared(ss.view_of())?
+    }
+    let bold_xfs: Vec<bool> = []
+    if archive.find("xl/styles.xml") is .Some(_) {
+        let st = archive.bytes("xl/styles.xml", opts)?
+        bold_xfs = parse_styles_bold(st.view_of())?
+    }
+    let sheets: Vec<Sheet> = []
+    for i in 0..refs.len() {
+        let rf = refs.get_cloned(i) ?? SheetRef { name: "", rid: "" }
+        let target = targets.lookup(rf.rid) ?? ""
+        let path = sheet_path(target, i)
+        let ws = archive.bytes(path, opts)?
+        let rows = parse_sheet(ws.view_of(), shared, bold_xfs)?
+        let merges = parse_merges(ws.view_of())?
+        sheets.push(Sheet { name: rf.name, rows: rows, merges: merges })
+    }
+    evaluate_book(sheets)
+}
+
+fn parse_merges(xml_bytes: [u8]) -> Vec<str> fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(xml_bytes)
+    s.finish()
+    let merges: Vec<str> = []
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let buf = s.buffer()
+                let kind = token.kind
+                if (kind is .StartTag | .EmptyTag) && token.named(buf, "mergeCell") {
+                    let a = token.attr(buf, "ref")
+                    if a is .Some(at) { merges.push(at.value(buf)) }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    merges
+}
+
+struct FOut {
+    val: f64,
+    err: str,
+    pos: u64,
+    vals: Vec<f64>,
+    num_ok: bool,
+}
+
+fn fe_parse_num(s: str) -> Option<f64> {
+    try { .Some(std.num.parse_f64(s)?) } catch { std.Malformed { .. } => .None }
+}
+
+fn fe_char_at(s: str, at: u64) -> u32 {
+    if at >= s.len() { return 0 }
+    let d = std.text.decode_char(s, at)
+    d.c - 0
+}
+
+fn fe_advance(s: str, at: u64) -> u64 {
+    if at >= s.len() { return at }
+    let d = std.text.decode_char(s, at)
+    if d.len == 0 { at + 1 } else { at + d.len }
+}
+
+fn fe_space(s: str, pos: u64) -> u64 {
+    let p = pos
+    while p < s.len() {
+        let c = fe_char_at(s, p)
+        if c == 32 || c == 9 { p = fe_advance(s, p) } else { break }
+    }
+    p
+}
+
+fn fe_error(err: str, pos: u64) -> FOut {
+    FOut { val: 0.0, err: err.clone(), pos: pos, vals: [], num_ok: false }
+}
+
+fn fe_dependency(cell: Cell) -> str {
+    if cell.formula.is_empty() { return "" }
+    if cell.text.is_empty() && !cell.resolved { return "#PENDING!" }
+    if cell.text.starts_with("#") { return cell.text.clone() }
+    ""
+}
+
+fn fe_cell(rows: Vec<Vec<Cell>>, name: str, pos: u64) -> FOut {
+    let rownum = ref_row(name)
+    if rownum >= rows.len() {
+        return FOut { val: 0.0, err: "#REF!", pos: pos, vals: [], num_ok: false }
+    }
+    let col = ref_col(name)
+    let rowv = rows.get_cloned(rownum) ?? []
+    let cell = rowv.get_cloned(col) ?? empty()
+    let err = fe_dependency(cell)
+    if !err.is_empty() { return fe_error(err, pos) }
+    let ok = fe_parse_num(cell.text)
+    let v = ok ?? 0.0
+    let num_ok = ok is .Some(_)
+    FOut { val: v, err: "", pos: pos, vals: [], num_ok: num_ok }
+}
+
+fn fe_upper(s: str) -> str {
+    let out: str = ""
+    for ch in s.chars() {
+        if ch >= 97 && ch <= 122 { std.text.push_char(mut out, std.text.Char(ch - 32)) } else { std.text.push_char(mut out, ch) }
+    }
+    out
+}
+
+fn fe_primary(s: str, pos: u64, rows: Vec<Vec<Cell>>) -> FOut {
+    let p = fe_space(s, pos)
+    if p >= s.len() {
+        return FOut { val: 0.0, err: "#VALUE!", pos: p, vals: [], num_ok: false }
+    }
+    let c = fe_char_at(s, p)
+    if c == 40 {
+        let inner = fe_expr(s, fe_advance(s, p), rows)
+        if !inner.err.is_empty() { return inner }
+        let p2 = fe_space(s, inner.pos)
+        if fe_char_at(s, p2) == 41 {
+            return FOut { val: inner.val, err: "", pos: fe_advance(s, p2), vals: inner.vals, num_ok: inner.num_ok }
+        }
+        return FOut { val: 0.0, err: "#VALUE!", pos: p2, vals: [], num_ok: false }
+    }
+    if c == 45 {
+        let inner = fe_primary(s, fe_advance(s, p), rows)
+        return FOut { val: 0.0 - inner.val, err: inner.err, pos: inner.pos, vals: inner.vals, num_ok: inner.num_ok }
+    }
+    if c == 43 {
+        return fe_primary(s, fe_advance(s, p), rows)
+    }
+    if (c >= 48 && c <= 57) || c == 46 {
+        let q = p
+        while q < s.len() {
+            let cc = fe_char_at(s, q)
+            if (cc >= 48 && cc <= 57) || cc == 46 { q = fe_advance(s, q) } else { break }
+        }
+        let v = fe_parse_num(s[p..q]) ?? 0.0
+        return FOut { val: v, err: "", pos: q, vals: [], num_ok: true }
+    }
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+        let q = p
+        while q < s.len() {
+            let cc = fe_char_at(s, q)
+            if (cc >= 65 && cc <= 90) || (cc >= 97 && cc <= 122) { q = fe_advance(s, q) } else { break }
+        }
+        let q2 = q
+        let cd = fe_char_at(s, q2)
+        if cd >= 48 && cd <= 57 {
+            while q2 < s.len() {
+                let cc = fe_char_at(s, q2)
+                if cc >= 48 && cc <= 57 { q2 = fe_advance(s, q2) } else { break }
+            }
+        }
+        let p2 = fe_space(s, q2)
+        let c2 = fe_char_at(s, p2)
+        if c2 == 40 {
+            return fe_func(s, fe_advance(s, p2), rows, fe_upper(s[p..q2]))
+        }
+        if c2 == 58 {
+            let p3 = fe_space(s, fe_advance(s, p2))
+            let q3 = p3
+            while q3 < s.len() {
+                let cc = fe_char_at(s, q3)
+                if (cc >= 48 && cc <= 57) || (cc >= 65 && cc <= 90) || (cc >= 97 && cc <= 122) { q3 = fe_advance(s, q3) } else { break }
+            }
+            let name = s[p..q2]
+            let name2 = s[p3..q3]
+            let c1 = ref_col(name)
+            let r1 = ref_row(name)
+            let c2i = ref_col(name2)
+            let r2 = ref_row(name2)
+            let vals: Vec<f64> = []
+            let rr = r1
+            while rr <= r2 {
+                let rowv = rows.get_cloned(rr) ?? []
+                let cc2 = c1
+                while cc2 <= c2i {
+                    let cell = rowv.get_cloned(cc2) ?? empty()
+                    let err = fe_dependency(cell)
+                    if !err.is_empty() { return fe_error(err, q3) }
+                    let parsed = fe_parse_num(cell.text)
+                    if parsed is .Some(v) { vals.push(v) }
+                    cc2 += 1
+                }
+                rr += 1
+            }
+            return FOut { val: 0.0, err: "", pos: q3, vals: vals, num_ok: true }
+        }
+        return fe_cell(rows, s[p..q2], q2)
+    }
+    FOut { val: 0.0, err: "#VALUE!", pos: p, vals: [], num_ok: false }
+}
+
+// Numeric IF. Locate argument boundaries before evaluating the chosen branch.
+fn fe_if(s: str, pos: u64, rows: Vec<Vec<Cell>>) -> FOut {
+    let lhs = fe_expr(s, pos, rows)
+    if !lhs.err.is_empty() { return lhs }
+    let q = fe_space(s, lhs.pos)
+    let cond = lhs.val != 0.0
+    let c = fe_char_at(s, q)
+    if c == 60 || c == 61 || c == 62 {
+        let end = q + 1
+        let next = fe_char_at(s, end)
+        if next == 61 || (c == 60 && next == 62) { end += 1 }
+        let rhs = fe_expr(s, end, rows)
+        if !rhs.err.is_empty() { return rhs }
+        let op = s[q..end]
+        cond = (op == "=" && lhs.val == rhs.val) || (op == "<>" && lhs.val != rhs.val) ||
+            (op == "<" && lhs.val < rhs.val) || (op == ">" && lhs.val > rhs.val) ||
+            (op == "<=" && lhs.val <= rhs.val) || (op == ">=" && lhs.val >= rhs.val)
+        q = fe_space(s, rhs.pos)
+    }
+    if fe_char_at(s, q) != 44 { return fe_error("#VALUE!", q) }
+    let start = q + 1
+    let mid = start
+    let depth: u64 = 0
+    q = start
+    while q < s.len() {
+        let ch = fe_char_at(s, q)
+        if ch == 34 { return fe_error("#VALUE!", q) }
+        if ch == 40 { depth += 1 }
+        if ch == 41 {
+            if depth == 0 { break }
+            depth -= 1
+        }
+        if ch == 44 && depth == 0 {
+            if mid != start { return fe_error("#VALUE!", q) }
+            mid = q
+        }
+        q = fe_advance(s, q)
+    }
+    if q == s.len() || mid == start { return fe_error("#VALUE!", q) }
+    let a = if cond { start } else { mid + 1 }
+    let b = if cond { mid } else { q }
+    let result = fe_expr(s, a, rows)
+    if !result.err.is_empty() { return result }
+    if fe_space(s, result.pos) != b { return fe_error("#VALUE!", q) }
+    FOut { val: result.val, err: "", pos: q + 1, vals: [], num_ok: true }
+}
+
+fn fe_func(s: str, pos: u64, rows: Vec<Vec<Cell>>, name: str) -> FOut {
+    if name == "IF" { return fe_if(s, pos, rows) }
+    let p0 = fe_space(s, pos)
+    if fe_char_at(s, p0) == 41 {
+        return FOut { val: 0.0, err: "", pos: p0 + 1, vals: [], num_ok: false }
+    }
+    let vals: Vec<f64> = []
+    let p = p0
+    while true {
+        let arg = fe_expr(s, p, rows)
+        if !arg.err.is_empty() { return arg }
+        if arg.vals.is_empty() {
+            if arg.num_ok { vals.push(arg.val) }
+        } else {
+            for v in arg.vals { vals.push(v) }
+        }
+        p = arg.pos
+        let q = fe_space(s, p)
+        let c = fe_char_at(s, q)
+        if c == 44 {
+            p = fe_advance(s, q)
+            continue
+        }
+        if c == 41 {
+            let sum = 0.0
+            let prod = 1.0
+            let mn = 0.0
+            let mx = 0.0
+            let any = false
+            for v in vals {
+                sum += v
+                prod *= v
+                if !any {
+                    mn = v
+                    mx = v
+                    any = true
+                } else {
+                    if v < mn { mn = v }
+                    if v > mx { mx = v }
+                }
+            }
+            let cnt = vals.len()
+            if name == "SUM" { return FOut { val: sum, err: "", pos: fe_advance(s, q), vals: [], num_ok: true } }
+            if name == "AVERAGE" {
+                if cnt == 0 { return FOut { val: 0.0, err: "#DIV/0!", pos: fe_advance(s, q), vals: [], num_ok: false } }
+                return FOut { val: sum / std.u64.to_f64(cnt), err: "", pos: fe_advance(s, q), vals: [], num_ok: true }
+            }
+            if name == "MIN" {
+                if cnt == 0 { return FOut { val: 0.0, err: "#NUM!", pos: fe_advance(s, q), vals: [], num_ok: false } }
+                return FOut { val: mn, err: "", pos: fe_advance(s, q), vals: [], num_ok: true }
+            }
+            if name == "MAX" {
+                if cnt == 0 { return FOut { val: 0.0, err: "#NUM!", pos: fe_advance(s, q), vals: [], num_ok: false } }
+                return FOut { val: mx, err: "", pos: fe_advance(s, q), vals: [], num_ok: true }
+            }
+            if name == "COUNT" { return FOut { val: std.u64.to_f64(cnt), err: "", pos: fe_advance(s, q), vals: [], num_ok: true } }
+            if name == "PRODUCT" { return FOut { val: prod, err: "", pos: fe_advance(s, q), vals: [], num_ok: true } }
+            if name == "POWER" || name == "INT" || name == "MOD" || name == "ROUND" {
+                let argc: u64 = if name == "INT" { 1 } else { 2 }
+                if cnt != argc { return fe_error("#VALUE!", q + 1) }
+                let x = vals[0]
+                let y = vals.get_cloned(1) ?? 0.0
+                let value = std.f64.floor(x)
+                if name == "POWER" {
+                    if x == 0.0 && y < 0.0 { return fe_error("#DIV/0!", q + 1) }
+                    if x == 0.0 && y == 0.0 { return fe_error("#NUM!", q + 1) }
+                    value = std.f64.pow(x, y)
+                } else if name == "MOD" {
+                    if y == 0.0 { return fe_error("#DIV/0!", q + 1) }
+                    value = x - y * std.f64.floor(x / y)
+                } else if name == "ROUND" {
+                    let digits = std.f64.floor(std.f64.abs(y))
+                    let scale = std.f64.pow(10.0, digits)
+                    if y < 0.0 {
+                        value = if digits > 308.0 { 0.0 } else { std.f64.round(x / scale) * scale }
+                    } else {
+                        value = if std.f64.is_infinite(x * scale) || digits > 308.0 { x } else { std.f64.round(x * scale) / scale }
+                    }
+                }
+                if value == 0.0 { value = 0.0 }
+                return FOut { val: value, err: "", pos: q + 1, vals: [], num_ok: true }
+            }
+            if name == "ABS" {
+                if cnt == 0 { return FOut { val: 0.0, err: "#VALUE!", pos: fe_advance(s, q), vals: [], num_ok: false } }
+                return FOut { val: std.f64.abs(mn), err: "", pos: fe_advance(s, q), vals: [], num_ok: true }
+            }
+            if name == "SQRT" {
+                if cnt == 0 { return FOut { val: 0.0, err: "#VALUE!", pos: fe_advance(s, q), vals: [], num_ok: false } }
+                return FOut { val: std.f64.sqrt(mn), err: "", pos: fe_advance(s, q), vals: [], num_ok: true }
+            }
+            if name == "LOG10" {
+                if cnt == 0 { return FOut { val: 0.0, err: "#VALUE!", pos: fe_advance(s, q), vals: [], num_ok: false } }
+                return FOut { val: std.f64.log10(mn), err: "", pos: fe_advance(s, q), vals: [], num_ok: true }
+            }
+            return FOut { val: 0.0, err: "#NAME?", pos: fe_advance(s, q), vals: [], num_ok: false }
+        }
+        return FOut { val: 0.0, err: "#VALUE!", pos: q, vals: [], num_ok: false }
+    }
+    FOut { val: 0.0, err: "#VALUE!", pos: pos, vals: [], num_ok: false }
+}
+
+fn fe_term(s: str, pos: u64, rows: Vec<Vec<Cell>>) -> FOut {
+    let left = fe_primary(s, pos, rows)
+    if !left.err.is_empty() { return left }
+    let p = left.pos
+    while true {
+        let q = fe_space(s, p)
+        let c = fe_char_at(s, q)
+        if c == 42 {
+            let right = fe_primary(s, fe_advance(s, q), rows)
+            if !right.err.is_empty() { return right }
+            left = FOut { val: left.val * right.val, err: "", pos: right.pos, vals: [], num_ok: true }
+            p = right.pos
+        } else if c == 47 {
+            let right = fe_primary(s, fe_advance(s, q), rows)
+            if !right.err.is_empty() { return right }
+            if right.val == 0.0 {
+                return FOut { val: 0.0, err: "#DIV/0!", pos: right.pos, vals: [], num_ok: false }
+            }
+            left = FOut { val: left.val / right.val, err: "", pos: right.pos, vals: [], num_ok: true }
+            p = right.pos
+        } else {
+            break
+        }
+    }
+    left
+}
+
+fn fe_expr(s: str, pos: u64, rows: Vec<Vec<Cell>>) -> FOut {
+    let left = fe_term(s, pos, rows)
+    if !left.err.is_empty() { return left }
+    let p = left.pos
+    while true {
+        let q = fe_space(s, p)
+        let c = fe_char_at(s, q)
+        if c == 43 {
+            let right = fe_term(s, fe_advance(s, q), rows)
+            if !right.err.is_empty() { return right }
+            left = FOut { val: left.val + right.val, err: "", pos: right.pos, vals: [], num_ok: true }
+            p = right.pos
+        } else if c == 45 {
+            let right = fe_term(s, fe_advance(s, q), rows)
+            if !right.err.is_empty() { return right }
+            left = FOut { val: left.val - right.val, err: "", pos: right.pos, vals: [], num_ok: true }
+            p = right.pos
+        } else {
+            break
+        }
+    }
+    left
+}
+
+pub fn fe_fmt(v: f64) -> str {
+    if std.f64.is_nan(v) || std.f64.is_infinite(v) { return "#NUM!" }
+    let s: str = "${v}"
+    if s.ends_with(".0") { return s[..s.len() - 2].clone() }
+    s
+}
+
+/// Evaluate an Excel-style formula (subset: arithmetic, cell refs, ranges,
+/// SUM/AVERAGE/MIN/MAX/COUNT/PRODUCT/ABS/SQRT/LOG10) against a materialized grid.
+/// Formulas must be ASCII (as in practice); positions are byte offsets.
+pub fn eval_formula(formula: str, rows: Vec<Vec<Cell>>) -> str {
+    if formula.is_empty() { return "" }
+    if text_value(formula,rows) is .Some(value) { return value }
+    let expr = formula.replace("$", "")
+    let out = fe_expr(expr, 0, rows)
+    if !out.err.is_empty() { return out.err }
+    if fe_space(expr, out.pos) != expr.len() { return "#VALUE!" }
+    fe_fmt(out.val)
+}
+
+fn evaluate_book(sheets: Vec<Sheet>) -> Vec<Sheet> {
+    let book = sheets.clone()
+    let stalled = false
+    while true {
+        let progress = false
+        let pending = false
+        for si in 0..book.len() {
+            let sh = book[si].clone()
+            let result = sh.rows.clone()
+            let dirty = false
+            for i in 0..result.len() {
+                let row = result.get_cloned(i) ?? []
+                let changed = false
+                for j in 0..row.len() {
+                    let cell = row.get_cloned(j) ?? empty()
+                    if cell.formula.is_empty() || !cell.text.is_empty() || cell.resolved { continue }
+                    let v = if stalled { "#CYCLE!" } else { workbook_value(cell.formula,result,book) }
+                    if v == "#PENDING!" {
+                        pending = true
+                        continue
+                    }
+                    let function = fe_upper(cell.formula.split("(").get_cloned(0) ?? "")
+                    let string_result = function == "LEFT" || function == "RIGHT" || function == "UPPER" || function == "LOWER" || function == "TRIM"
+                    let numeric = !string_result && fe_parse_num(v) is .Some(_)
+                    row[j] = Cell { resolved: true, xf: cell.xf, text: v, number: numeric, formula: cell.formula, bold: cell.bold }
+                    progress = true
+                    changed = true
+                }
+                if changed { result[i] = row; dirty = true }
+            }
+            if dirty { book[si] = Sheet { name: sh.name, rows: result, merges: sh.merges } }
+        }
+        if !pending { break }
+        stalled = !progress
+    }
+    book
+}
+
+@derive(Copy)
+struct MSpan {
+    rowspan: u64,
+    colspan: u64,
+    skip: bool,
+}
+
+fn merge_span(merges: Vec<str>, r: u64, c: u64) -> MSpan {
+    for m in merges {
+        if !m.contains(":") { continue }
+        let colon = m.find(":") ?? 0
+        let a = m[0..colon]
+        let b = m[colon + 1..]
+        let c1 = ref_col(a)
+        let r1 = ref_row(a)
+        let c2i = ref_col(b)
+        let r2 = ref_row(b)
+        if c2i < c1 || r2 < r1 { continue }
+        if r >= r1 && r <= r2 && c >= c1 && c <= c2i {
+            if r == r1 && c == c1 {
+                return MSpan { rowspan: r2 - r1 + 1, colspan: c2i - c1 + 1, skip: false }
+            }
+            return MSpan { rowspan: 0, colspan: 0, skip: true }
+        }
+    }
+    MSpan { rowspan: 1, colspan: 1, skip: false }
+}
+
+pub fn to_text(sheets: Vec<Sheet>) -> str {
+    let out: str = ""
+    for sh in sheets {
+        for row in sh.rows {
+            let first = true
+            for c in row {
+                if !first { out.push("\t") }
+                first = false
+                out.push(c.text)
+            }
+            out.push("\n")
+        }
+        out.push("\n")
+    }
+    out
+}
+
+pub fn to_markdown(sheets: Vec<Sheet>) -> str {
+    let out: str = ""
+    for sh in sheets {
+        out.push("## ")
+        out.push(sh.name)
+        out.push("\n\n")
+        let first = true
+        for row in sh.rows {
+            let line: str = "|"
+            for c in row {
+                line.push(" ")
+                if c.bold { line.push("**") }
+                line.push(c.text.replace("|", "\\|"))
+                if c.bold { line.push("**") }
+                line.push(" |")
+            }
+            out.push(line)
+            out.push("\n")
+            if first {
+                out.push("|")
+                for _c in row { out.push("---|") }
+                out.push("\n")
+            }
+            first = false
+        }
+        out.push("\n")
+    }
+    out
+}
+
+pub fn to_html(sheets: Vec<Sheet>) -> str {
+    styled_html(sheets, BookStyles { xfs: [], dxfs: [], epoch: false }, [], [])
+}
+
+fn styled_html(sheets: Vec<Sheet>, styles: BookStyles, rules_by_sheet: Vec<Vec<Rule>>, drawings: Vec<str>) -> str {
+    let si: u64 = 0
+    let out: str = "<!DOCTYPE html>\n<html>\n<head>\n<meta charset='utf-8'>\n<title>office-blood</title>\n<style>body{font-family:-apple-system,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;margin:24px;background:#fff;color:#1f2328}h2{font-size:1.2em}table{border-collapse:collapse;margin:8px 0}td,th{border:1px solid #d0d7de;padding:4px 10px}th{background:#f6f8fa}tr:nth-child(even) td{background:#fafbfc}</style>\n</head>\n<body>\n"
+    for sh in sheets {
+        let checks = rules_by_sheet.get_cloned(si) ?? []
+        si += 1
+        out.push("<h2>")
+        out.push(office_blood.html_esc(sh.name))
+        out.push("</h2>\n<table>\n")
+        let ri: u64 = 0
+        for row in sh.rows {
+            out.push("<tr>")
+            let first = ri == 0 && styles.xfs.is_empty()
+            let ci: u64 = 0
+            for c in row {
+                let ms = merge_span(sh.merges, ri, ci)
+                ci += 1
+                if ms.skip { continue }
+                let tag = if first { "th" } else { "td" }
+                out.push("<")
+                out.push(tag)
+                let display = styles.xfs.get_cloned(c.xf) ?? Display { fmt: "", css: "" }
+                let css = display.css.clone()
+                if c.number && !styles.xfs.is_empty() && !css.contains("text-align:") { css.push("text-align:right;") }
+                css.push(conditional(c,ri,ci - 1,checks))
+                if !css.is_empty() { out.push(" style='${css}'") }
+                if ms.rowspan > 1 { out.push(" rowspan=\"${ms.rowspan}\"") }
+                if ms.colspan > 1 { out.push(" colspan=\"${ms.colspan}\"") }
+                out.push(">")
+                if c.bold { out.push("<b>") }
+                let shown = if c.number { display_number(c.text,display.fmt,styles.epoch) } else { c.text.clone() }
+                out.push(office_blood.html_esc(shown).replace("\n","<br>"))
+                if c.bold { out.push("</b>") }
+                out.push("</")
+                out.push(tag)
+                out.push(">")
+            }
+            out.push("</tr>\n")
+            ri += 1
+        }
+        out.push("</table>\n")
+        out.push(drawings.get_cloned(si - 1) ?? "")
+    }
+    out.push("</body>\n</html>\n")
+    out
+}
+
+/// Build a minimal .xlsx (OPC zip, inline strings) from sheets.
+pub fn build(sheets: Vec<Sheet>) -> Vec<u8> fails { zip.Error } {
+    let ct: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
+    for i in 0..sheets.len() {
+        ct.push("<Override PartName=\"/xl/worksheets/sheet${i + 1}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>")
+    }
+    ct.push("<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>")
+    ct.push("</Types>")
+    let wb: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>"
+    let wrels: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+    for i in 0..sheets.len() {
+        wb.push("<sheet name=\"")
+        wb.push(office_blood.xml_esc_attr(sheets[i].name))
+        wb.push("\" sheetId=\"${i + 1}\" r:id=\"rId${i + 1}\"/>")
+        wrels.push("<Relationship Id=\"rId${i + 1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet${i + 1}.xml\"/>")
+    }
+    wb.push("</sheets></workbook>")
+    wrels.push("<Relationship Id=\"rId${sheets.len() + 1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>")
+    wrels.push("</Relationships>")
+    let a = zip.Archive.new()
+    a.put("[Content_Types].xml", std.bytes.of_str(ct), .Deflated)?
+    a.put("_rels/.rels", std.bytes.of_str(RELS_ROOT), .Deflated)?
+    a.put("xl/workbook.xml", std.bytes.of_str(wb), .Deflated)?
+    a.put("xl/_rels/workbook.xml.rels", std.bytes.of_str(wrels), .Deflated)?
+    a.put("xl/styles.xml", std.bytes.of_str(STYLES_XML), .Deflated)?
+    for i in 0..sheets.len() {
+        let sh = sheets.get_cloned(i) ?? Sheet { name: "", rows: [], merges: [] }
+        let sx: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"
+        for r in 0..sh.rows.len() {
+            sx.push("<row r=\"${r + 1}\">")
+            for c_i in 0..sh.rows[r].len() {
+                let cell = sh.rows[r].get_cloned(c_i) ?? empty()
+                let ref_name = "${col_letters(c_i)}${r + 1}"
+                let s_attr = if cell.bold { " s=\"1\"" } else { "" }
+                if !cell.formula.is_empty() {
+                    sx.push("<c r=\"")
+                    sx.push(ref_name)
+                    sx.push("\"")
+                    sx.push(s_attr)
+                    sx.push("><f>")
+                    sx.push(office_blood.xml_esc_text(cell.formula))
+                    sx.push("</f>")
+                    if !cell.text.is_empty() {
+                        sx.push("<v>")
+                        sx.push(cell.text)
+                        sx.push("</v>")
+                    }
+                    sx.push("</c>")
+                } else if cell.number {
+                    sx.push("<c r=\"")
+                    sx.push(ref_name)
+                    sx.push("\"")
+                    sx.push(s_attr)
+                    sx.push("><v>")
+                    sx.push(cell.text)
+                    sx.push("</v></c>")
+                } else {
+                    sx.push("<c r=\"")
+                    sx.push(ref_name)
+                    sx.push("\"")
+                    sx.push(s_attr)
+                    sx.push(" t=\"inlineStr\"><is><t xml:space=\"preserve\">")
+                    sx.push(office_blood.xml_esc_text(cell.text))
+                    sx.push("</t></is></c>")
+                }
+            }
+            sx.push("</row>")
+        }
+        sx.push("</sheetData></worksheet>")
+        a.put("xl/worksheets/sheet${i + 1}.xml", std.bytes.of_str(sx), .Deflated)?
+    }
+    zip.Archive.to_bytes(a)
+}
+
+/// Parse naive CSV (comma-separated; quoted fields with commas are NOT
+/// supported in v1) into a single sheet, for `create xlsx` from .csv.
+fn csv_cell(f: str) -> Cell {
+    let is_num = false
+    if !f.is_empty() {
+        is_num = fe_parse_num(f) is .Some(_)
+    }
+    Cell { resolved: false, xf: 0, text: f.clone(), number: is_num, formula: "", bold: false }
+}
+
+pub fn from_csv(text: str) -> Vec<Sheet> {
+    let rows: Vec<Vec<Cell>> = []
+    let row: Vec<Cell> = []
+    let field: str = ""
+    let in_quotes = false
+    let after_quote = false
+    let had = false
+    for ch in text.chars() {
+        if after_quote {
+            after_quote = false
+            if ch == 34 {
+                field.push("\"")
+                continue
+            }
+            in_quotes = false
+        }
+        if in_quotes {
+            if ch == 34 { after_quote = true } else { std.text.push_char(mut field, ch) }
+            continue
+        }
+        if ch == 34 {
+            in_quotes = true
+        } else if ch == 44 {
+            let cell = csv_cell(field)
+            if !cell.text.is_empty() { had = true }
+            row.push(cell)
+            field = ""
+        } else if ch == 10 {
+            let cell = csv_cell(field)
+            if !cell.text.is_empty() { had = true }
+            row.push(cell)
+            field = ""
+            if had || row.len() >= 2 { rows.push(row) }
+            row = []
+            had = false
+        } else if ch != 13 {
+            std.text.push_char(mut field, ch)
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(csv_cell(field))
+        rows.push(row)
+    }
+    let out_sheets: Vec<Sheet> = []
+    out_sheets.push(Sheet { name: "Sheet1", rows: rows, merges: [] })
+    out_sheets
+}
+
+/// Parse TSV text into a single sheet, for `create xlsx`.
+pub fn from_tsv(text: str) -> Vec<Sheet> {
+    let rows: Vec<Vec<Cell>> = []
+    for line in text.lines() {
+        if line.is_empty() {
+            // skip blank lines
+        } else {
+            let cells: Vec<Cell> = []
+            for f in line.split("\t") {
+                cells.push(Cell { resolved: false, xf: 0, text: f.clone(), number: false, formula: "", bold: false })
+            }
+            rows.push(cells)
+        }
+    }
+    let out_sheets: Vec<Sheet> = []
+    out_sheets.push(Sheet { name: "Sheet1", rows: rows, merges: [] })
+    out_sheets
+}
+
+test "csv parses quoted fields with commas and escaped quotes" {
+    let sheets = from_csv("name,qty\n\"Apple, Inc.\",10\n\"say \"\"hi\"\"\",2\n")
+    let rows = sheets[0].rows
+    assert rows.len() == 3
+    assert rows[0][0].text == "name"
+    assert rows[1][0].text == "Apple, Inc."
+    assert rows[1][1].number
+    assert rows[2][0].text == "say \"hi\""
+}
+
+test "formula evaluator arithmetic, refs, ranges and errors" {
+    let rows: Vec<Vec<Cell>> = []
+    let r0: Vec<Cell> = []
+    r0.push(Cell { resolved: false, xf: 0, text: "10", number: true, formula: "", bold: false })
+    rows.push(r0)
+    let r1: Vec<Cell> = []
+    r1.push(Cell { resolved: false, xf: 0, text: "20", number: true, formula: "", bold: false })
+    rows.push(r1)
+    assert eval_formula("1+1", rows) == "2"
+    assert eval_formula("A1*2", rows) == "20"
+    assert eval_formula("A1+A2", rows) == "30"
+    assert eval_formula("SUM(A1:A2)", rows) == "30"
+    assert eval_formula("SUM(A1:A2)/2", rows) == "15"
+    assert eval_formula("AVERAGE(A1:A2)", rows) == "15"
+    assert eval_formula("MIN(A1:A2)", rows) == "10"
+    assert eval_formula("MAX(A1:A2)", rows) == "20"
+    assert eval_formula("COUNT(A1:A2)", rows) == "2"
+    assert eval_formula("PRODUCT(A1:A2)", rows) == "200"
+    assert eval_formula("ABS(0-5)", rows) == "5"
+    assert eval_formula("C1", rows) == "0"
+    assert eval_formula("A9", rows) == "#REF!"
+    assert eval_formula("A1/0", rows) == "#DIV/0!"
+    assert eval_formula("FOO(A1)", rows) == "#NAME?"
+}
+
+test "uncached formulas are evaluated at parse time" {
+    let sheets = from_tsv("10\t20\n")
+    let sh0 = sheets.get_cloned(0) ?? Sheet { name: "", rows: [], merges: [] }
+    let rows = sh0.rows
+    if rows.len() > 0 {
+        let row0 = rows.get_cloned(0) ?? []
+        if row0.len() > 1 {
+            row0[1] = Cell { resolved: false, xf: 0, text: "", number: false, formula: "A1*3", bold: false }
+        }
+        rows[0] = row0
+    }
+    let with_formula: Vec<Sheet> = []
+    with_formula.push(Sheet { name: "F", rows: rows, merges: [] })
+    let bytes = build(with_formula)?
+    let a2 = zip.Archive.from_bytes(bytes.view_of())?
+    let opts = zip.Options.default()
+    let sheets2 = parse(a2, opts)?
+    assert sheets2[0].rows[0][0].text == "10"
+    assert sheets2[0].rows[0][1].formula == "A1*3"
+    assert sheets2[0].rows[0][1].text == "30"
+}
+
+test "merged cells parse and render with rowspan" {
+    let xml_str: str = "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><mergeCells count=\"2\"><mergeCell ref=\"A1:B2\"/><mergeCell ref=\"C3\"/></mergeCells></worksheet>"
+    let merges = parse_merges(std.bytes.of_str(xml_str).view_of())?
+    assert merges.len() == 2
+    assert merges[0] == "A1:B2"
+    let sheets = from_tsv("a\tb\nc\n")
+    let sh = sheets.get_cloned(0) ?? Sheet { name: "", rows: [], merges: [] }
+    let m: Vec<str> = ["A1:A2"]
+    let sh2 = Sheet { name: sh.name, rows: sh.rows, merges: m }
+    let sheets2: Vec<Sheet> = [sh2]
+    let html = to_html(sheets2)
+    assert office_blood.text_has(html, "rowspan=\"2\"")
+}
+
+test "parses the openpyxl fixture" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("real.xlsx")?
+        let a = zip.Archive.from_bytes(bytes.view_of())?
+        let opts = zip.Options.default()
+        let sheets = parse(a, opts)?
+        assert sheets.len() == 2
+        assert sheets[0].name == "数据"
+        assert sheets[0].rows.len() == 3
+        assert sheets[0].rows[0][0].text == "名称"
+        assert sheets[0].rows[1][0].text == "苹果"
+        assert sheets[0].rows[1][1].text == "10"
+        assert sheets[0].rows[1][1].number
+        assert sheets[0].rows[1][2].text == "3.5"
+        assert sheets[1].name == "备注"
+        assert office_blood.text_has(to_text(sheets), "苹果\t10\t3.5")
+        assert office_blood.text_has(to_markdown(sheets), "## 数据")
+        assert office_blood.text_has(to_html(sheets), "<th>名称</th>")
+    }
+}
+
+test "xlsx build round-trips" {
+    let sheets = from_tsv("a\tb\n1\t2\n")
+    let bytes = build(sheets)?
+    let a2 = zip.Archive.from_bytes(bytes.view_of())?
+    let opts = zip.Options.default()
+    let sheets2 = parse(a2, opts)?
+    assert sheets2.len() == 1
+    assert sheets2[0].rows[0][0].text == "a"
+    assert sheets2[0].rows[0][1].text == "b"
+    assert sheets2[0].rows[1][0].text == "1"
+    assert sheets2[0].rows[1][1].text == "2"
+}
+
+test "captures formulas from a real workbook" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("formula.xlsx")?
+        let a = zip.Archive.from_bytes(bytes.view_of())?
+        let opts = zip.Options.default()
+        let sheets = parse(a, opts)?
+        assert sheets.len() == 1
+        assert sheets[0].rows[0][0].text == "10"
+        assert sheets[0].rows[0][1].formula == "A1*2"
+        assert sheets[0].rows[1][1].formula == "SUM(A1:A2)"
+    }
+}
+
+test "formula cells survive build round-trip" {
+    let sheets = from_tsv("x\ty\n1\t2\n")
+    let with_formula: Vec<Sheet> = []
+    let sh0 = sheets.get_cloned(0) ?? Sheet { name: "", rows: [], merges: [] }
+    let rows = sh0.rows
+    if rows.len() > 1 {
+        let row1 = rows.get_cloned(1) ?? []
+        if row1.len() > 1 {
+            row1[1] = Cell { resolved: false, xf: 0, text: "", number: false, formula: "A1+1", bold: false }
+        }
+        rows[1] = row1
+    }
+    with_formula.push(Sheet { name: "F", rows: rows, merges: [] })
+    let bytes = build(with_formula)?
+    let a2 = zip.Archive.from_bytes(bytes.view_of())?
+    let opts = zip.Options.default()
+    let sheets2 = parse(a2, opts)?
+    assert sheets2[0].rows[1][1].formula == "A1+1"
+}
+
+test "bold cells are detected and rendered" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("bold.xlsx")?
+        let a = zip.Archive.from_bytes(bytes.view_of())?
+        let opts = zip.Options.default()
+        let sheets = parse(a, opts)?
+        assert sheets[0].rows[0][0].bold
+        assert !sheets[0].rows[1][0].bold
+        let md = to_markdown(sheets)
+        assert office_blood.text_has(md, "**粗体**")
+        let html = to_html(sheets)
+        assert office_blood.text_has(html, "<b>粗体</b>")
+    }
+}
+
+test "bold survives build round-trip" {
+    let rows: Vec<Vec<Cell>> = []
+    let row0: Vec<Cell> = []
+    row0.push(Cell { resolved: false, xf: 0, text: "粗", number: false, formula: "", bold: true })
+    row0.push(Cell { resolved: false, xf: 0, text: "平", number: false, formula: "", bold: false })
+    rows.push(row0)
+    let sheets: Vec<Sheet> = []
+    sheets.push(Sheet { name: "S", rows: rows, merges: [] })
+    let bytes = build(sheets)?
+    let a2 = zip.Archive.from_bytes(bytes.view_of())?
+    let opts = zip.Options.default()
+    let sheets2 = parse(a2, opts)?
+    assert sheets2[0].rows[0][0].bold
+    assert !sheets2[0].rows[0][1].bold
+}
+
+test "col_letters and ref parsing" {
+    assert col_letters(0) == "A"
+    assert col_letters(25) == "Z"
+    assert col_letters(26) == "AA"
+    assert col_letters(27) == "AB"
+    assert ref_col("B12") == 1
+    assert ref_col("AA10") == 26
+    assert ref_row("B12") == 11
+    assert ref_row("1") == 0
+}
+test "uncached formula chains, ranges and errors match workbook expectations" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("bench/deps.xlsx")?
+        let a = zip.Archive.from_bytes(bytes.view_of())?
+        let sheets = parse(a, zip.Options.default())?
+        let rows = sheets[0].rows.clone()
+        assert rows[0][0].text == "21"
+        assert rows[0][1].text == "20"
+        assert rows[0][2].text == "10"
+        assert rows[0][3].text == "25"
+        assert rows[0][4].text == "42"
+        assert rows[0][5].text == "#DIV/0!"
+        assert rows[0][6].text == "#DIV/0!"
+        assert rows[1][0].text == "13"
+        assert rows[1][1].text == "12"
+        assert eval_formula("IF(C1<=9,1/0,IF(C1<>11,SUM(A2:B2),0))", rows) == "25"
+        assert eval_formula("IF(C1=10,7,1/0)", rows) == "7"
+        assert eval_formula("IF(C1>=11,1,0)", rows) == "0"
+        assert eval_formula("1+2garbage", rows) == "#VALUE!"
+    }
+}
+
+test "cyclic references terminate without inventing numeric results" {
+    let row: Vec<Cell> = []
+    row.push(Cell { resolved: false, xf: 0, text: "", number: false, formula: "B1", bold: false })
+    row.push(Cell { resolved: false, xf: 0, text: "", number: false, formula: "A1", bold: false })
+    let rows: Vec<Vec<Cell>> = []
+    rows.push(row)
+    let sheets: Vec<Sheet> = [Sheet { name: "Sheet", rows: rows, merges: [] }]
+    let book = evaluate_book(sheets)
+    let result = book[0].rows.clone()
+    assert result[0][0].text == "#CYCLE!"
+    assert result[0][1].text == "#CYCLE!"
+}
+
+test "two argument numeric formulas retain argument order and sign" {
+    let rows: Vec<Vec<Cell>> = []
+    assert eval_formula("ROUND(-2.5,0)", rows) == "-3"
+    assert eval_formula("ROUND(125,-1)", rows) == "130"
+    assert eval_formula("ROUND(12.375,2)", rows) == "12.38"
+    assert eval_formula("MOD(-7,3)", rows) == "2"
+    assert eval_formula("MOD(7,-3)", rows) == "-2"
+    assert eval_formula("MOD(1,0)", rows) == "#DIV/0!"
+    assert eval_formula("INT(-2.3)", rows) == "-3"
+    assert eval_formula("POWER(7,2)", rows) == "49"
+    assert eval_formula("POWER(0,-1)", rows) == "#DIV/0!"
+}

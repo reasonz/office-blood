@@ -1,0 +1,830 @@
+// Surgical editing: locate elements by byte spans (from pkg/xml token
+// offsets) and splice new XML in place. Everything else in the part —
+// and every other part of the OPC package — stays byte-identical.
+namespace office_blood.edit
+
+pub enum EditError {
+    BadPath { path: str },
+    IndexOutOfRange { path: str, len: u64 },
+    NotSupported { what: str },
+}
+
+@derive(std.Copy)
+priv struct Span {
+    pub start: u64,
+    pub end: u64,
+}
+
+priv struct CellSpan {
+    pub r: str,
+    pub start: u64,
+    pub end: u64,
+}
+
+@derive(std.Copy)
+priv struct RowSpan {
+    pub r: u64,
+    pub start: u64,
+    pub end: u64,
+}
+
+@derive(std.Copy)
+priv struct ParaSpan {
+    pub start: u64,
+    pub end: u64,
+    pub is_title: bool,
+}
+
+// ---- generic helpers ----
+
+// "p[2]" / "body[1]" -> index between brackets, when all-digit.
+pub fn path_index(path: str) -> Option<u64> {
+    let open = path.find_from("[", 0) ?? std.u64.MAX
+    let close = path.find_from("]", 0) ?? std.u64.MAX
+    if open == std.u64.MAX || close == std.u64.MAX { return .None }
+    let o = open + 1
+    let c = close
+    if c <= o { return .None }
+    let v: u64 = 0
+    let seen = false
+    for ch in path[o..c].chars() {
+        if ch >= 48 && ch <= 57 {
+            v = v * 10 + (ch - 48).to_u64()
+            seen = true
+        } else {
+            return .None
+        }
+    }
+    if seen { .Some(v) } else { .None }
+}
+
+fn is_numeric(s: str) -> bool {
+    if s.is_empty() { return false }
+    let i: u64 = 0
+    if s.byte(0) == 43 || s.byte(0) == 45 { i = 1 }
+    if i >= s.len() { return false }
+    let seen_digit = false
+    let seen_dot = false
+    while i < s.len() {
+        let c = s.byte(i)
+        if c >= 48 && c <= 57 {
+            seen_digit = true
+        } else if c == 46 {
+            if seen_dot { return false }
+            seen_dot = true
+        } else {
+            return false
+        }
+        i += 1
+    }
+    seen_digit
+}
+
+// Largest integer value following `key` occurrences in `s` (0 when none).
+pub fn scan_max_id(s: str, key: str) -> u64 {
+    let max: u64 = 0
+    loop (cur: u64 = 0) {
+        let p = s.find_from(key, cur) ?? std.u64.MAX
+        if p == std.u64.MAX { break }
+        let pv = p
+        let v: u64 = 0
+        let i = pv + key.len()
+        while i < s.len() && s.byte(i) >= 48 && s.byte(i) <= 57 {
+            v = v * 10 + (s.byte(i) - 48).to_u64()
+            i += 1
+        }
+        if v > max { max = v }
+        continue(i)
+    }
+    max
+}
+
+fn cell_markup(r: str, value: str) -> str {
+    if is_numeric(value) {
+        return "<c r=\"$r\"><v>$value</v></c>"
+    }
+    "<c r=\"$r\" t=\"inlineStr\"><is><t xml:space=\"preserve\">${office_blood.xml_esc_text(value)}</t></is></c>"
+}
+
+// ---- docx ----
+
+fn docx_para_spans(src: str) -> Vec<Span> fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(std.bytes.of_str(src))
+    s.finish()
+    let out: Vec<Span> = []
+    let pending: Option<u64> = .None
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let buf = s.buffer()
+                let kind = token.kind
+                if kind is .StartTag && token.named(buf, "p") {
+                    pending = .Some(token.start)
+                } else if kind is .EmptyTag && token.named(buf, "p") {
+                    out.push(Span { start: token.start, end: token.end })
+                } else if kind is .EndTag && token.named(buf, "p") {
+                    if pending is .Some(st) {
+                        out.push(Span { start: st, end: token.end })
+                    }
+                    pending = .None
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
+}
+
+fn resolve_para(path: str, spans: Vec<Span>) -> u64 fails { EditError } {
+    if !path.starts_with("p") { fail .BadPath { path: path.clone() } }
+    let idx = path_index(path)
+    if idx is .None { fail .BadPath { path: path.clone() } }
+    let i = idx.unwrap_or(0)
+    if i >= spans.len() { fail .IndexOutOfRange { path: path.clone(), len: spans.len() } }
+    i
+}
+
+fn docx_span_for(src: str, path: str) -> Span fails { xml.Error, EditError } {
+    let spans = docx_para_spans(src)?
+    let i = resolve_para(path, spans)?
+    spans.get_cloned(i) ?? Span { start: 0, end: 0 }
+}
+
+/// Move paragraph `path` to just after paragraph `dest` (dest must not
+/// precede the source; offsets are adjusted for the removal).
+pub fn docx_move(src: str, path: str, dest: str) -> str fails { xml.Error, EditError } {
+    let spans = docx_para_spans(src)?
+    let i = resolve_para(path, spans)?
+    let j = resolve_para(dest, spans)?
+    if i == j { fail .BadPath { path: dest.clone() } }
+    if i > j { fail .NotSupported { what: "move destination must not precede the source" } }
+    let sp_i = spans.get_cloned(i) ?? Span { start: 0, end: 0 }
+    let sp_j = spans.get_cloned(j) ?? Span { start: 0, end: 0 }
+    let moved = src[sp_i.start..sp_i.end].clone()
+    let len = sp_i.end - sp_i.start
+    let without = office_blood.splice_at(src, sp_i.start, sp_i.end, "")
+    let new_end = sp_j.end - len
+    office_blood.splice_at(without, new_end, new_end, moved)
+}
+
+/// Exchange the contents of two paragraphs.
+pub fn docx_swap(src: str, pa: str, pb: str) -> str fails { xml.Error, EditError } {
+    let spans = docx_para_spans(src)?
+    let i = resolve_para(pa, spans)?
+    let j = resolve_para(pb, spans)?
+    if i == j { fail .BadPath { path: pb.clone() } }
+    let spa = spans.get_cloned(i) ?? Span { start: 0, end: 0 }
+    let spb = spans.get_cloned(j) ?? Span { start: 0, end: 0 }
+    let a_text = src[spa.start..spa.end].clone()
+    let b_text = src[spb.start..spb.end].clone()
+    if spa.start < spb.start {
+        let mid = office_blood.splice_at(src, spb.start, spb.end, a_text)
+        office_blood.splice_at(mid, spa.start, spa.end, b_text)
+    } else {
+        let mid = office_blood.splice_at(src, spa.start, spa.end, b_text)
+        office_blood.splice_at(mid, spb.start, spb.end, a_text)
+    }
+}
+
+fn docx_table_count(src: str) -> u64 fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(std.bytes.of_str(src))
+    s.finish()
+    let n: u64 = 0
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                if token.kind is .StartTag && token.named(s.buffer(), "tbl") { n += 1 }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    n
+}
+
+pub fn docx_list(src: str) -> str fails { xml.Error } {
+    let spans = docx_para_spans(src)?
+    let out: str = ""
+    for i in 0..spans.len() {
+        let sp = spans.get_cloned(i) ?? Span { start: 0, end: 0 }
+        let snippet = src[sp.start..sp.end].clone()
+        let blocks = office_blood.docx.parse(std.bytes.of_str(snippet).view_of())?
+        let style: str = ""
+        let text: str = ""
+        let b0 = blocks.get_cloned(0)
+        if b0 is .Some(blk) {
+            match blk {
+                office_blood.docx.Block.Para { para } => {
+                    style = para.style
+                    for r in para.runs { text.push(r.text) }
+                },
+                _ => ()
+            }
+        }
+        out.push("p[$i]")
+        if !style.is_empty() {
+            out.push(" ($style)")
+        }
+        out.push(": ")
+        out.push(office_blood.truncate_chars(text.trim(), 60))
+        out.push("\n")
+    }
+    let tables = docx_table_count(src)?
+    if tables > 0 {
+        out.push("tables: $tables\n")
+    }
+    out
+}
+
+// Keep paragraph/run metadata, linked objects and drawings. Distribute
+// replacement text by original Unicode character counts, never UTF-8 bytes.
+fn replace_runs(old: str, text: str, word: bool) -> Option<str> fails { xml.Error } {
+    let spans = element_spans(old,"t")?
+    if spans.is_empty() { return .None }
+    let prefix = if word { "w" } else { "a" }
+    let out: str = ""
+    let prev: u64 = 0
+    let at: u64 = 0
+    for i in 0..spans.len() {
+        let sp = spans[i]
+        let raw = old[sp.start..sp.end]
+        if !raw.starts_with("<${prefix}:t") { return .None }
+        let begin = at
+        if i + 1 == spans.len() { at = text.len() }
+        else if !raw.ends_with("/>") {
+            let left = raw.find(">") ?? 0
+            let right = raw.find("</") ?? raw.len()
+            if right > left {
+                let decoded = xml.decode(std.bytes.of_str(raw[left+1..right]).view_of())
+                for _ch in decoded.chars() {
+                    if at == text.len() { break }
+                    at += std.text.decode_char(text,at).len
+                }
+            }
+        }
+        let value = office_blood.xml_esc_text(text[begin..at].clone())
+        out.push(old[prev..sp.start])
+        if word { out.push("<w:t xml:space=\"preserve\">${value}</w:t>") }
+        else { out.push("<a:t>${value}</a:t>") }
+        prev = sp.end
+    }
+    out.push(old[prev..])
+    // Line breaks belong to the replaced text, not to paragraph formatting.
+    for name in ["br","cr","tab"] {
+        let breaks = element_spans(out,name)?
+        let n = breaks.len()
+        while n > 0 {
+            n -= 1
+            let sp = breaks[n]
+            let raw = out[sp.start..sp.end]
+            if raw.starts_with("<${prefix}:${name}") && !raw.contains(":val=") {
+                out = office_blood.splice_at(out,sp.start,sp.end,"")
+            }
+        }
+    }
+    .Some(out)
+}
+
+pub fn docx_set(src: str, path: str, text: str) -> str fails { xml.Error, EditError } {
+    let sp = docx_span_for(src, path)?
+    // keep the paragraph's own style block (heading level etc.), if present
+    let old = src[sp.start..sp.end].clone()
+    if replace_runs(old,text,true)? is .Some(updated) {
+        return office_blood.splice_at(src,sp.start,sp.end,updated)
+    }
+    let ppr: str = ""
+    let s0 = old.find_from("<w:pPr>", 0) ?? std.u64.MAX
+    if s0 != std.u64.MAX {
+        let e0 = old.find_from("</w:pPr>", s0) ?? std.u64.MAX
+        if e0 != std.u64.MAX {
+            ppr = old[s0..(e0 + 8)].clone()
+        }
+    }
+    let new_p = "<w:p>$ppr<w:r><w:t xml:space=\"preserve\">${office_blood.xml_esc_text(text)}</w:t></w:r></w:p>"
+    office_blood.splice_at(src, sp.start, sp.end, new_p)
+}
+
+pub fn docx_add(src: str, text: str, heading: u64) -> str fails { EditError } {
+    let pos = src.find_from("</w:body>", 0) ?? std.u64.MAX
+    if pos == std.u64.MAX { fail .NotSupported { what: "document has no w:body" } }
+    let style = if heading >= 1 && heading <= 6 { "<w:pPr><w:pStyle w:val=\"Heading$heading\"/></w:pPr>" } else { "" }
+    let new_p = "<w:p>$style<w:r><w:t xml:space=\"preserve\">${office_blood.xml_esc_text(text)}</w:t></w:r></w:p>"
+    office_blood.splice_at(src, pos, pos, new_p)
+}
+
+pub fn docx_remove(src: str, path: str) -> str fails { xml.Error, EditError } {
+    let sp = docx_span_for(src, path)?
+    office_blood.splice_at(src, sp.start, sp.end, "")
+}
+
+// ---- xlsx ----
+
+fn xlsx_cell_row_spans(src: str) -> (Vec<CellSpan>, Vec<RowSpan>) fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(std.bytes.of_str(src))
+    s.finish()
+    let cells: Vec<CellSpan> = []
+    let rows: Vec<RowSpan> = []
+    let c_start: Option<u64> = .None
+    let c_r: str = ""
+    let row_start: Option<u64> = .None
+    let row_r: u64 = 0
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let buf = s.buffer()
+                let kind = token.kind
+                if kind is .StartTag {
+                    if token.named(buf, "row") {
+                        row_start = .Some(token.start)
+                        let a = token.attr(buf, "r")
+                        row_r = if a is .Some(at) { office_blood.xlsx.ref_row(at.value(buf)) + 1 } else { 0 }
+                    } else if token.named(buf, "c") {
+                        c_start = .Some(token.start)
+                        let a = token.attr(buf, "r")
+                        c_r = if a is .Some(at) { at.value(buf) } else { "" }
+                    }
+                } else if kind is .EmptyTag {
+                    if token.named(buf, "c") {
+                        let a = token.attr(buf, "r")
+                        let r = if a is .Some(at) { at.value(buf) } else { "" }
+                        cells.push(CellSpan { r: r, start: token.start, end: token.end })
+                    }
+                } else if kind is .EndTag {
+                    if token.named(buf, "c") {
+                        if c_start is .Some(st) {
+                            cells.push(CellSpan { r: c_r.clone(), start: st, end: token.end })
+                        }
+                        c_start = .None
+                    } else if token.named(buf, "row") {
+                        if row_start is .Some(st) {
+                            rows.push(RowSpan { r: row_r, start: st, end: token.end })
+                        }
+                        row_start = .None
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    (cells, rows)
+}
+
+fn preserve_xf(old: str, replacement: str) -> str fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(std.bytes.of_str(old))
+    s.finish()
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if token.named(b,"c") {
+                    if token.attr(b,"s") is .Some(a) {
+                        let id = std.num.parse_u64(a.value(b)) ?? 0
+                        return "<c s=\"${id}\"${replacement[2..]}"
+                    }
+                    break
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    replacement.clone()
+}
+
+pub fn xlsx_set(sheet_xml: str, ref_name: str, value: str) -> str fails { xml.Error, EditError } {
+    let (cells, rows) = xlsx_cell_row_spans(sheet_xml)?
+    let col = office_blood.xlsx.ref_col(ref_name)
+    let row0 = office_blood.xlsx.ref_row(ref_name)
+    // existing cell with the same reference?
+    for cs in cells {
+        if cs.r == ref_name {
+            return office_blood.splice_at(sheet_xml, cs.start, cs.end, preserve_xf(sheet_xml[cs.start..cs.end],cell_markup(ref_name, value))?)
+        }
+    }
+    // row present? insert the cell in column order
+    for rs in rows {
+        if rs.r == row0 + 1 {
+            let body_end = if sheet_xml[rs.start..rs.end].clone().trim_end().ends_with("/>") { rs.end } else { rs.end - 6 }
+            if rs.end > rs.start + 6 && sheet_xml[rs.start..rs.end].clone().trim_end().ends_with("/>") {
+                // self-closing empty row: expand it
+                let row_xml: str = "<row r=\"${rs.r}\">"
+                row_xml.push(cell_markup(ref_name, value))
+                row_xml.push("</row>")
+                return office_blood.splice_at(sheet_xml, rs.start, rs.end, row_xml)
+            }
+            let insert_at: u64 = body_end
+            for cs in cells {
+                if cs.start > rs.start && cs.end <= body_end && !cs.r.is_empty() {
+                    let c_col = office_blood.xlsx.ref_col(cs.r)
+                    if c_col > col && cs.start < insert_at { insert_at = cs.start }
+                }
+            }
+            return office_blood.splice_at(sheet_xml, insert_at, insert_at, cell_markup(ref_name, value))
+        }
+    }
+    // row absent: insert a new row keeping ascending order
+    let new_r = row0 + 1
+    let row_xml: str = "<row r=\"$new_r\">"
+    row_xml.push(cell_markup(ref_name, value))
+    row_xml.push("</row>")
+    let insert_at: u64 = sheet_xml.find_from("</sheetData>", 0) ?? std.u64.MAX
+    if insert_at == std.u64.MAX { fail .NotSupported { what: "worksheet has no sheetData" } }
+    for rs in rows {
+        if rs.r >= new_r && rs.start < insert_at { insert_at = rs.start }
+    }
+    office_blood.splice_at(sheet_xml, insert_at, insert_at, row_xml)
+}
+
+pub fn xlsx_addrow(sheet_xml: str, line: str) -> str fails { xml.Error, EditError } {
+    let (_cells, rows) = xlsx_cell_row_spans(sheet_xml)?
+    let max_row: u64 = 0
+    for rs in rows {
+        if rs.r > max_row { max_row = rs.r }
+    }
+    let new_r = max_row + 1
+    let row_xml: str = "<row r=\"$new_r\">"
+    let col: u64 = 0
+    for f in line.split("\t") {
+        let ref_name = "${office_blood.xlsx.col_letters(col)}$new_r"
+        row_xml.push(cell_markup(ref_name, f))
+        col += 1
+    }
+    row_xml.push("</row>")
+    let insert_at = sheet_xml.find_from("</sheetData>", 0) ?? std.u64.MAX
+    if insert_at == std.u64.MAX { fail .NotSupported { what: "worksheet has no sheetData" } }
+    office_blood.splice_at(sheet_xml, insert_at, insert_at, row_xml)
+}
+
+pub fn xlsx_remove(sheet_xml: str, ref_name: str) -> str fails { xml.Error, EditError } {
+    let (cells, _rows) = xlsx_cell_row_spans(sheet_xml)?
+    for cs in cells {
+        if cs.r == ref_name {
+            let empty_cell = "<c r=\"$ref_name\"/>"
+            return office_blood.splice_at(sheet_xml, cs.start, cs.end, preserve_xf(sheet_xml[cs.start..cs.end],empty_cell)?)
+        }
+    }
+    fail .BadPath { path: ref_name.clone() }
+}
+
+// ---- pptx ----
+
+fn pptx_para_spans(src: str) -> Vec<ParaSpan> fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(std.bytes.of_str(src))
+    s.finish()
+    let out: Vec<ParaSpan> = []
+    let in_sp = false
+    let sp_title = false
+    let pending: Option<u64> = .None
+    let pending_title = false
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let buf = s.buffer()
+                let kind = token.kind
+                if kind is .StartTag | .EmptyTag {
+                    if token.named(buf, "sp") {
+                        if kind is .StartTag {
+                            in_sp = true
+                            sp_title = false
+                        }
+                    } else if token.named(buf, "ph") && in_sp {
+                        let a = token.attr(buf, "type")
+                        if a is .Some(at) {
+                            let v = at.value(buf)
+                            if v == "title" || v == "ctrTitle" { sp_title = true }
+                        }
+                    } else if token.named(buf, "p") {
+                        if kind is .StartTag {
+                            pending = .Some(token.start)
+                            pending_title = sp_title
+                        }
+                    }
+                } else if kind is .EndTag {
+                    if token.named(buf, "sp") {
+                        in_sp = false
+                        sp_title = false
+                    } else if token.named(buf, "p") {
+                        if pending is .Some(st) {
+                            out.push(ParaSpan { start: st, end: token.end, is_title: pending_title })
+                        }
+                        pending = .None
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
+}
+
+fn pptx_run_paragraph(text: str) -> str {
+    "<a:p><a:r><a:rPr lang=\"zh-CN\"/><a:t>${office_blood.xml_esc_text(text)}</a:t></a:r></a:p>"
+}
+
+pub fn pptx_set(slide_xml: str, path: str, text: str) -> str fails { xml.Error, EditError } {
+    let spans = pptx_para_spans(slide_xml)?
+    if path == "title" {
+        for sp in spans {
+            if sp.is_title {
+                let updated = replace_runs(slide_xml[sp.start..sp.end],text,false)? ?? pptx_run_paragraph(text)
+                return office_blood.splice_at(slide_xml, sp.start, sp.end, updated)
+            }
+        }
+        fail .NotSupported { what: "slide has no title shape" }
+    }
+    if path.starts_with("body") {
+        let idx = path_index(path)
+        if idx is .None { fail .BadPath { path: path.clone() } }
+        let i = idx.unwrap_or(0)
+        let k: u64 = 0
+        for sp in spans {
+            if !sp.is_title {
+                if k == i {
+                    let updated = replace_runs(slide_xml[sp.start..sp.end],text,false)? ?? pptx_run_paragraph(text)
+                return office_blood.splice_at(slide_xml, sp.start, sp.end, updated)
+                }
+                k += 1
+            }
+        }
+        fail .IndexOutOfRange { path: path.clone(), len: k }
+    }
+    fail .BadPath { path: path.clone() }
+}
+
+// ---- generic element spans & reordering (slides, sheets) ----
+
+// Spans of every element with the given local name (Start/End pairs and
+// self-closing tags alike), in document order.
+fn element_spans(src: str, name: str) -> Vec<Span> fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(std.bytes.of_str(src))
+    s.finish()
+    let out: Vec<Span> = []
+    let pending: Option<u64> = .None
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let buf = s.buffer()
+                let kind = token.kind
+                if kind is .StartTag && token.named(buf, name) {
+                    pending = .Some(token.start)
+                } else if kind is .EmptyTag && token.named(buf, name) {
+                    out.push(Span { start: token.start, end: token.end })
+                } else if kind is .EndTag && token.named(buf, name) {
+                    if pending is .Some(st) {
+                        out.push(Span { start: st, end: token.end })
+                    }
+                    pending = .None
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
+}
+
+// Replace the region spanned by `spans` with their texts in `order`.
+fn reorder_region(src: str, spans: Vec<Span>, order: Vec<u64>) -> str fails { EditError } {
+    if spans.is_empty() { fail .NotSupported { what: "nothing to reorder" } }
+    if order.len() != spans.len() { fail .BadPath { path: "order length mismatch" } }
+    let seen: Set<u64> = Set.new()
+    for i in order {
+        if i >= spans.len() { fail .IndexOutOfRange { path: "reorder index", len: spans.len() } }
+        if !seen.insert(i) { fail .BadPath { path: "duplicate reorder index" } }
+    }
+    let texts: Vec<str> = []
+    for sp in spans { texts.push(src[sp.start..sp.end].clone()) }
+    let merged_entries: str = ""
+    for i in order {
+        merged_entries.push(texts.get_cloned(i) ?? "")
+    }
+    let first_sp = spans.get_cloned(0) ?? Span { start: 0, end: 0 }
+    let last_sp = spans.get_cloned(spans.len() - 1) ?? Span { start: 0, end: 0 }
+    office_blood.splice_at(src, first_sp.start, last_sp.end, merged_entries)
+}
+
+// Move element `from` to display position `to`.
+fn move_order(from: u64, to: u64, n: u64) -> Vec<u64> {
+    let rest: Vec<u64> = []
+    for i in 0..n {
+        if i != from { rest.push(i) }
+    }
+    let tt = if to > rest.len() { rest.len() } else { to }
+    let order: Vec<u64> = []
+    for i in 0..(rest.len() + 1) {
+        if i == tt { order.push(from) }
+        if i < rest.len() { order.push(rest.get_cloned(i) ?? 0) }
+    }
+    order
+}
+
+fn swap_order(a: u64, b: u64, n: u64) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..n {
+        if i == a { order.push(b) } else if i == b { order.push(a) } else { order.push(i) }
+    }
+    order
+}
+
+pub fn pptx_move_slide(pres: str, from: u64, to: u64) -> str fails { xml.Error, EditError } {
+    let spans = element_spans(pres, "sldId")?
+    if from >= spans.len() || to >= spans.len() { fail .IndexOutOfRange { path: "slide index", len: spans.len() } }
+    reorder_region(pres, spans, move_order(from, to, spans.len()))?
+}
+
+pub fn pptx_swap_slides(pres: str, a: u64, b: u64) -> str fails { xml.Error, EditError } {
+    let spans = element_spans(pres, "sldId")?
+    if a >= spans.len() || b >= spans.len() { fail .IndexOutOfRange { path: "slide index", len: spans.len() } }
+    reorder_region(pres, spans, swap_order(a, b, spans.len()))?
+}
+
+pub fn xlsx_move_sheet(wb: str, from: u64, to: u64) -> str fails { xml.Error, EditError } {
+    let spans = element_spans(wb, "sheet")?
+    if from >= spans.len() || to >= spans.len() { fail .IndexOutOfRange { path: "sheet index", len: spans.len() } }
+    reorder_region(wb, spans, move_order(from, to, spans.len()))?
+}
+
+pub fn xlsx_swap_sheets(wb: str, a: u64, b: u64) -> str fails { xml.Error, EditError } {
+    let spans = element_spans(wb, "sheet")?
+    if a >= spans.len() || b >= spans.len() { fail .IndexOutOfRange { path: "sheet index", len: spans.len() } }
+    reorder_region(wb, spans, swap_order(a, b, spans.len()))?
+}
+
+// Text of one docx paragraph (for `get`).
+pub fn docx_element_text(src: str, path: str) -> str fails { xml.Error, EditError } {
+    let sp = docx_span_for(src, path)?
+    let snippet = src[sp.start..sp.end].clone()
+    let blocks = office_blood.docx.parse(std.bytes.of_str(snippet).view_of())?
+    let text: str = ""
+    let b0 = blocks.get_cloned(0)
+    if b0 is .Some(blk) {
+        match blk {
+            office_blood.docx.Block.Para { para } => {
+                for r in para.runs { text.push(r.text) }
+            },
+            _ => ()
+        }
+    }
+    text
+}
+
+// ---- tests ----
+
+test "docx surgical set/add/remove keep surrounding bytes" {
+    let src = "<w:document><w:body><w:p><w:r><w:t>alpha</w:t></w:r></w:p><w:p><w:r><w:t>beta</w:t></w:r></w:p></w:body></w:document>"
+    let out = docx_set(src, "p[1]", "BETA & <x>")?
+    assert office_blood.text_has(out, "<w:t xml:space=\"preserve\">BETA &amp; &lt;x&gt;</w:t>")
+    assert !office_blood.text_has(out, "beta")
+    assert office_blood.text_has(out, "alpha")
+    let added = docx_add(out, "gamma", 2)?
+    assert office_blood.text_has(added, "<w:pPr><w:pStyle w:val=\"Heading2\"/></w:pPr>")
+    assert office_blood.text_has(added, "gamma")
+    let removed = docx_remove(added, "p[0]")?
+    assert !office_blood.text_has(removed, "alpha")
+    assert office_blood.text_has(removed, "BETA")
+    assert office_blood.text_has(removed, "gamma")
+}
+
+test "docx list shows indexed paragraphs" {
+    let src = "<w:document><w:body><w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>标题</w:t></w:r></w:p><w:p><w:r><w:t>正文</w:t></w:r></w:p></w:body></w:document>"
+    let out = docx_list(src)?
+    assert office_blood.text_has(out, "p[0] (Heading1): 标题")
+    assert office_blood.text_has(out, "p[1]: 正文")
+}
+
+test "docx out-of-range index fails" {
+    let src = "<w:document><w:body><w:p><w:r><w:t>only</w:t></w:r></w:p></w:body></w:document>"
+    let r = try { docx_set(src, "p[5]", "x")? } catch { EditError.IndexOutOfRange { .. } => "oob", _ => ? }
+    assert r == "oob"
+    let r2 = try { docx_set(src, "q[0]", "x")? } catch { EditError.BadPath { .. } => "bad", _ => ? }
+    assert r2 == "bad"
+}
+
+test "xlsx set replaces existing cell, inserts new ones in order" {
+    let src = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>old</t></is></c><c r=\"C1\"><v>3</v></c></row><row r=\"2\"><c r=\"A2\"><v>9</v></c></row></sheetData></worksheet>"
+    let out = xlsx_set(src, "A1", "new")?
+    assert office_blood.text_has(out, "<c r=\"A1\" t=\"inlineStr\"><is><t xml:space=\"preserve\">new</t></is></c>")
+    assert !office_blood.text_has(out, "old")
+    // insert B1 between A1 and C1 (column order)
+    let out2 = xlsx_set(out, "B1", "2.5")?
+    let a1 = out2.find_from("<c r=\"A1\"", 0) ?? 0
+    let b1 = out2.find_from("<c r=\"B1\"", 0) ?? 0
+    let c1 = out2.find_from("<c r=\"C1\"", 0) ?? 0
+    assert a1 < b1 && b1 < c1
+    // numeric detection
+    assert office_blood.text_has(out2, "<c r=\"B1\"><v>2.5</v></c>")
+    // new cell in existing row A2 -> B2... wait A2 exists; set B2
+    let out3 = xlsx_set(out2, "B2", "hi")?
+    assert office_blood.text_has(out3, "<c r=\"B2\" t=\"inlineStr\"><is><t xml:space=\"preserve\">hi</t></is></c>")
+    // brand-new row 5, inserted before... after row 2, before </sheetData>
+    let out4 = xlsx_set(out3, "A5", "far")?
+    let r2pos = out4.find_from("<row r=\"2\"", 0) ?? 0
+    let r5pos = out4.find_from("<row r=\"5\"", 0) ?? 0
+    let endpos = out4.find_from("</sheetData>", 0) ?? 0
+    assert r2pos < r5pos && r5pos < endpos
+}
+
+test "xlsx addrow appends after the last row" {
+    let src = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c></row><row r=\"3\"><c r=\"A3\"><v>3</v></c></row></sheetData></worksheet>"
+    let out = xlsx_addrow(src, "a\tb\t42")?
+    assert office_blood.text_has(out, "<row r=\"4\">")
+    assert office_blood.text_has(out, "<c r=\"A4\" t=\"inlineStr\"><is><t xml:space=\"preserve\">a</t></is></c>")
+    assert office_blood.text_has(out, "<c r=\"C4\"><v>42</v></c>")
+}
+
+test "xlsx remove empties a cell" {
+    let src = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\"><v>2</v></c></row></sheetData></worksheet>"
+    let out = xlsx_remove(src, "A1")?
+    assert office_blood.text_has(out, "<c r=\"A1\"/>")
+    assert !office_blood.text_has(out, "<v>1</v>")
+    assert office_blood.text_has(out, "<c r=\"B1\"><v>2</v></c>")
+}
+
+test "pptx set title and body paragraphs" {
+    let src = "<p:sld><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>旧标题</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:nvPr><p:ph idx=\"1\"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>要点一</a:t></a:r></a:p><a:p><a:r><a:t>要点二</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+    let out = pptx_set(src, "title", "新标题")?
+    assert office_blood.text_has(out, "<a:t>新标题</a:t>")
+    assert !office_blood.text_has(out, "旧标题")
+    let out2 = pptx_set(out, "body[1]", "改过的要点")?
+    assert office_blood.text_has(out2, "<a:t>改过的要点</a:t>")
+    assert office_blood.text_has(out2, "要点一")
+    assert !office_blood.text_has(out2, "要点二")
+    let r = try { pptx_set(out2, "body[9]", "x")? } catch { EditError.IndexOutOfRange { .. } => "oob", _ => ? }
+    assert r == "oob"
+}
+
+test "docx move and swap paragraphs" {
+    let xml = "<w:document><w:body><w:p><w:r><w:t>A</w:t></w:r></w:p><w:p><w:r><w:t>B</w:t></w:r></w:p><w:p><w:r><w:t>C</w:t></w:r></w:p></w:body></w:document>"
+    let moved = docx_move(xml, "p[0]", "p[2]")?
+    let text = office_blood.docx.to_text(office_blood.docx.parse(std.bytes.of_str(moved).view_of())?)
+    assert text == "B\nC\nA\n"
+    let swapped = docx_swap(moved, "p[0]", "p[2]")?
+    let text2 = office_blood.docx.to_text(office_blood.docx.parse(std.bytes.of_str(swapped).view_of())?)
+    assert text2 == "A\nC\nB\n"
+    let r = try { docx_move(swapped, "p[2]", "p[0]")? } catch { EditError.NotSupported { .. } => "ns", _ => ? }
+    assert r == "ns"
+}
+
+test "slides reorder by move and swap" {
+    let pres = "<p:presentation><p:sldIdLst><p:sldId id=\"256\" r:id=\"rId2\"/><p:sldId id=\"257\" r:id=\"rId3\"/><p:sldId id=\"258\" r:id=\"rId4\"/></p:sldIdLst></p:presentation>"
+    let moved = pptx_move_slide(pres, 0, 2)?
+    let i3 = moved.find_from("rId3", 0) ?? 0
+    let i4 = moved.find_from("rId4", 0) ?? 0
+    let i2 = moved.find_from("rId2", 0) ?? 0
+    assert i3 < i4 && i4 < i2
+    let swapped = pptx_swap_slides(moved, 0, 1)?
+    let i4b = swapped.find_from("rId4", 0) ?? 0
+    let i3b = swapped.find_from("rId3", 0) ?? 0
+    assert i4b < i3b
+    let r = try { pptx_move_slide(pres, 5, 0)? } catch { EditError.IndexOutOfRange { .. } => "oob", _ => ? }
+    assert r == "oob"
+}
+
+test "sheets reorder by move and swap" {
+    let wb = "<workbook><sheets><sheet name=\"A\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"B\" sheetId=\"2\" r:id=\"rId2\"/><sheet name=\"C\" sheetId=\"3\" r:id=\"rId3\"/></sheets></workbook>"
+    let moved = xlsx_move_sheet(wb, 2, 0)?
+    let ia = moved.find_from("name=\"A\"", 0) ?? 0
+    let ic = moved.find_from("name=\"C\"", 0) ?? 0
+    assert ic < ia
+    let swapped = xlsx_swap_sheets(moved, 0, 1)?
+    let iac = swapped.find_from("name=\"A\"", 0) ?? 0
+    let ib = swapped.find_from("name=\"B\"", 0) ?? 0
+    assert iac < ib
+}
+
+test "docx_element_text returns paragraph text" {
+    let xml = "<w:document><w:body><w:p><w:r><w:t>甲</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>乙</w:t></w:r></w:p></w:body></w:document>"
+    assert docx_element_text(xml, "p[0]")? == "甲乙"
+}
+
+test "scan_max_id and is_numeric" {
+    assert scan_max_id("<p:sldId id=\"256\"/><p:sldId id=\"258\"/>", "<p:sldId id=\"") == 258
+    assert scan_max_id("none", "<p:sldId id=\"") == 0
+    assert is_numeric("42") && is_numeric("-3.5") && is_numeric("+1")
+    assert !is_numeric("abc") && !is_numeric("1.2.3") && !is_numeric("") && !is_numeric("-")
+}
+test "docx set preserves a single linked run and its formatting" {
+    let src = r#"<w:p w:rsidR="12345678"><w:hyperlink r:id="rId9"><w:r><w:rPr><w:b/></w:rPr><w:t>Old</w:t></w:r></w:hyperlink></w:p>"#
+    let out = docx_set(src, "p[0]", " New & text ")?
+    assert out == src.replace("<w:t>Old</w:t>", r#"<w:t xml:space="preserve"> New &amp; text </w:t>"#)
+}
+
+test "mixed runs keep metadata and respect Unicode boundaries" {
+    let para = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>旧字</w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>正文</w:t></w:r></w:p>"
+    let out = docx_set(para,"p[0]","你好🙂ABC")?
+    assert out.contains("你好</w:t>")
+    assert out.contains("🙂ABC</w:t>")
+    assert out.contains("<w:i/>")
+    assert out.contains("<w:b/>")
+}
+
+test "cell styles survive changes to cell type and clearing" {
+    let ws = r#"<worksheet><sheetData><row r="1"><c r="A1" s="5" t="n"><v>10</v></c></row></sheetData></worksheet>"#
+    let updated = xlsx_set(ws,"A1","文字")?
+    assert updated.contains("s=\"5\"")
+    assert updated.contains("inlineStr")
+    assert xlsx_remove(updated,"A1")?.contains("s=\"5\"")
+}

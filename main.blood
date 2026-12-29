@@ -1,0 +1,1159 @@
+// office-blood: an OfficeCLI-style tool in Blood — read, create and
+// inspect Word/Excel/PowerPoint files from the command line, with no
+// Office installation and no dependencies beyond one small binary.
+namespace office_blood
+
+pub enum AppError {
+    UnknownFormat { format: str },
+    UnknownKind { path: str },
+    MissingArgs { op: str },
+    UnknownOp { op: str },
+    BadSelector { sel: str },
+}
+
+@derive(cli.Command)
+@cli.Command(name: "office-blood", about: "Read, create and inspect Office documents in pure Blood")
+pub enum Cmd {
+    /// Read a document and print its content
+    @cli.Command(help: "Read a .docx/.xlsx/.pptx and print text, Markdown, HTML or TSV")
+    Read {
+        @cli.Command(positional: true, help: "Document to read")
+        file: str,
+        @cli.Command(short: "f", value_name: "FMT", help: "text|markdown|html|tsv (default: text)")
+        format: Option<str>,
+        @cli.Command(short: "o", value_name: "OUT", help: "Write the result to OUT instead of stdout")
+        out: Option<str>,
+    },
+    /// Create a document from simple text input
+    @cli.Command(help: "Create .docx (from markdown-ish text), .xlsx (from TSV) or .pptx (from slides text)")
+    Create {
+        @cli.Command(positional: true, value_name: "FMT", help: "docx|xlsx|pptx")
+        format: str,
+        @cli.Command(positional: true, value_name: "OUT", help: "Output file to write")
+        out: str,
+        @cli.Command(positional: true, help: "Input text file")
+        input: str,
+    },
+    /// Show what's inside a document
+    @cli.Command(help: "Show structure info: paragraphs, sheets, or slides")
+    Info {
+        @cli.Command(positional: true, help: "Document to inspect")
+        file: str,
+    },
+    /// Dump a document to a replayable JSON Lines script
+    @cli.Command(help: "Serialize a document to JSONL (one line per block/sheet/slide) that 'replay' rebuilds")
+    Dump {
+        @cli.Command(help: "Preserve all OOXML parts as editable XML or base64")
+        parts: bool,
+        @cli.Command(positional: true, help: "Document to dump")
+        file: str,
+        @cli.Command(short: "o", value_name: "OUT", help: "Write to OUT instead of stdout")
+        out: Option<str>,
+    },
+    /// Rebuild a document from a dump script
+    @cli.Command(help: "Rebuild a .docx/.xlsx/.pptx from a JSONL dump script")
+    Replay {
+        @cli.Command(positional: true, help: "Dump script (JSONL)")
+        script: str,
+        @cli.Command(positional: true, help: "Output document path")
+        out: str,
+    },
+    /// Merge a template with JSON data ({{key}} placeholders)
+    @cli.Command(help: "Replace {{key}} placeholders in a template using a JSON data file")
+    Merge {
+        @cli.Command(positional: true, help: "Template document (.docx/.xlsx/.pptx)")
+        template: str,
+        @cli.Command(positional: true, value_name: "OUT", help: "Output document path")
+        out: str,
+        @cli.Command(positional: true, help: "JSON data file: {\"key\": \"value\", ...}")
+        data: str,
+    },
+    /// Print the raw bytes of one document part
+    @cli.Command(help: "Print one part of the OPC package (e.g. word/document.xml)")
+    Raw {
+        @cli.Command(positional: true, help: "Document")
+        file: str,
+        @cli.Command(positional: true, value_name: "PART", help: "Part path inside the package")
+        part: str,
+    },
+    /// Replace one document part from a file (binary-safe)
+    @cli.Command(help: "Replace one part with the bytes of INPUT, repackaging in place")
+    RawSet {
+        @cli.Command(positional: true, help: "Document")
+        file: str,
+        @cli.Command(positional: true, value_name: "PART", help: "Part path inside the package")
+        part: str,
+        @cli.Command(positional: true, help: "Input file with the new part bytes")
+        input: str,
+    },
+    /// Show one element by path
+    @cli.Command(help: "Get one element: p[3] (docx), A1 (xlsx, -s sheet), slide[0].title / slide[1].body[0] (pptx)")
+    Get {
+        @cli.Command(positional: true, help: "Document")
+        file: str,
+        @cli.Command(positional: true, value_name: "PATH", help: "Element path")
+        path: str,
+        @cli.Command(short: "s", help: "Sheet index for xlsx (default: first)")
+        sheet: Option<u64>,
+    },
+    /// Start an MCP stdio server exposing office-blood tools to AI agents
+    @cli.Command(help: "Run an MCP server over stdio (JSON-RPC), exposing read/create/edit tools to AI agents")
+    Mcp {},
+    /// Surgically edit a document in place (only the touched XML part changes)
+    @cli.Command(help: "Edit in place: list | set PATH VALUE | add ... | remove PATH | move A B | swap A B")
+    Edit {
+        @cli.Command(positional: true, help: "Document to edit")
+        file: str,
+        @cli.Command(positional: true, help: "Operation: list|set|add|remove")
+        op: str,
+        @cli.Command(positional: true, help: "Operation arguments: path/value...; -s picks the xlsx sheet, -H the docx heading level")
+        args: Vec<str>,
+        @cli.Command(short: "s", help: "Sheet index for xlsx (default: first)")
+        sheet: Option<u64>,
+        @cli.Command(short: "H", value_name: "N", help: "Heading level for docx add")
+        heading: Option<u64>,
+    },
+    /// Apply a script of edit commands in one transaction (all succeed or nothing changes)
+    @cli.Command(help: "Apply SCRIPT (one edit command per line, # comments, inline -s/-H) to FILE in a single read/write transaction")
+    Batch {
+        @cli.Command(positional: true, help: "Document")
+        file: str,
+        @cli.Command(positional: true, help: "Script file with edit commands, one per line")
+        script: str,
+    },
+    /// Select elements with a selector and print their edit paths
+    @cli.Command(help: "Query: docx p | p[N] | p~/text/ | tbl | bold | list; xlsx sheet | cell | cell[A1] | row[N] | bold | formula; pptx slide | slide[N] | title | title~/x/ | body")
+    Query {
+        @cli.Command(positional: true, help: "Document")
+        file: str,
+        @cli.Command(positional: true, help: "Selector")
+        sel: str,
+    },
+    /// Structural validation: zip integrity, required parts, XML well-formedness, content types
+    @cli.Command(help: "Validate structure: container integrity, required parts, XML well-formedness, content-type coverage")
+    Validate {
+        @cli.Command(positional: true, help: "Document")
+        file: str,
+    },
+}
+
+// Extension after the last '.', or "" when absent.
+pub fn ext_of(path: str) -> str {
+    let n = path.len()
+    let i: i64 = n.to_i64() - 1
+    while i >= 0 {
+        if path.byte(i.to_u64()) == 46 {
+            return path[(i.to_u64() + 1)..].clone()
+        }
+        i -= 1
+    }
+    ""
+}
+
+pub fn read_doc(file: str, format: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, xml.Error, AppError } {
+    let bytes = std.sys.Fs.read(file)?
+    let a = zip.Archive.from_bytes(bytes)?
+    let opts = zip.Options.default()
+    let ext = ext_of(file)
+    if ext == "docx" {
+        let paras = office_blood.docx.read_package(a,opts,format == "html")?
+        if format == "text" { office_blood.docx.to_text(paras) }
+        else if format == "markdown" { office_blood.docx.to_markdown(paras) }
+        else if format == "html" { office_blood.docx.to_html(paras) }
+        else { fail .UnknownFormat { format: format.clone() } }
+    } else if ext == "xlsx" {
+        let sheets = office_blood.xlsx.parse(a, opts)?
+        if format == "text" || format == "tsv" { office_blood.xlsx.to_text(sheets) }
+        else if format == "markdown" { office_blood.xlsx.to_markdown(sheets) }
+        else if format == "html" { office_blood.xlsx.workbook_html(sheets,a,opts)? }
+        else { fail .UnknownFormat { format: format.clone() } }
+    } else if ext == "pptx" {
+        let slides = office_blood.pptx.parse(a, opts)?
+        if format == "text" { office_blood.pptx.to_text(slides) }
+        else if format == "markdown" { office_blood.pptx.to_markdown(slides) }
+        else if format == "html" { office_blood.pptx.presentation_html(a,opts,slides)? }
+        else { fail .UnknownFormat { format: format.clone() } }
+    } else {
+        fail .UnknownKind { path: file.clone() }
+    }
+}
+
+pub fn create_from_text(format: str, out: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, AppError } {
+    let bytes: Vec<u8> = if format == "docx" {
+        office_blood.docx.build(office_blood.docx.from_markdown(text))?
+    } else if format == "xlsx" {
+        office_blood.xlsx.build(office_blood.xlsx.from_tsv(text))?
+    } else if format == "pptx" {
+        office_blood.pptx.build(office_blood.pptx.from_slides_text(text))?
+    } else if format == "csv" {
+        office_blood.xlsx.build(office_blood.xlsx.from_csv(text))?
+    } else {
+        fail .UnknownFormat { format: format.clone() }
+    }
+    std.sys.Fs.write(out, bytes)?
+}
+
+fn create_doc(format: str, out: str, input: str) needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, AppError, std.Malformed } {
+    let text = std.sys.Fs.read_text(input)?
+    create_from_text(format, out, text)?
+}
+
+pub fn info_text(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, xml.Error, AppError } {
+    let bytes = std.sys.Fs.read(file)?
+    let a = zip.Archive.from_bytes(bytes)?
+    let opts = zip.Options.default()
+    let ext = ext_of(file)
+    let out: str = ""
+    if ext == "docx" {
+        let doc_xml = a.bytes("word/document.xml", opts)?
+        let blocks = office_blood.docx.parse(doc_xml)?
+        let paras_n: u64 = 0
+        let tables_n: u64 = 0
+        for b in blocks {
+            match b {
+                office_blood.docx.Block.Para { .. } => { paras_n += 1 },
+                office_blood.docx.Block.Table { .. } => { tables_n += 1 },
+            }
+        }
+        out.push("docx: $paras_n paragraphs, $tables_n tables\n")
+    } else if ext == "xlsx" {
+        let sheets = office_blood.xlsx.parse(a, opts)?
+        let formulas: u64 = 0
+        for sh in sheets {
+            for row in sh.rows {
+                for c in row {
+                    if !c.formula.is_empty() { formulas += 1 }
+                }
+            }
+        }
+        out.push("xlsx: ${sheets.len()} sheets, $formulas formulas\n")
+        for sh in sheets {
+            out.push("  sheet '${sh.name}': ${sh.rows.len()} rows\n")
+        }
+    } else if ext == "pptx" {
+        let slides = office_blood.pptx.parse(a, opts)?
+        out.push("pptx: ${slides.len()} slides\n")
+        for i in 0..slides.len() {
+            let sl = slides.get_cloned(i) ?? office_blood.pptx.Slide { tables: [], title: "", body: [], notes: "" }
+            out.push("  slide ${i + 1}: ${sl.title}\n")
+        }
+    } else {
+        fail .UnknownKind { path: file.clone() }
+    }
+    out
+}
+
+fn info_doc(file: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error, xml.Error, AppError } {
+    std.sys.Stdio.write_out(info_text(file)?)?
+}
+
+fn run_read(file: str, format: Option<str>, out: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error, xml.Error, AppError } {
+    let fmt = format ?? "text"
+    let text = read_doc(file, fmt)?
+    if out is .Some(path) {
+        std.sys.Fs.write(path, std.bytes.of_str(text))?
+    } else {
+        std.sys.Stdio.write_out(text)?
+    }
+    0
+}
+
+fn run_create(format: str, out: str, input: str) -> u8 needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, AppError, std.Malformed } {
+    create_doc(format, out, input)?
+    0
+}
+
+fn run_info(file: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error, xml.Error, AppError } {
+    info_doc(file)?
+    0
+}
+
+fn join_args(args: [str], sep: str) -> str {
+    let out: str = ""
+    let first = true
+    for x in args {
+        if !first { out.push(sep) }
+        first = false
+        out.push(x)
+    }
+    out
+}
+
+fn save_archive(file: str, a: zip.Archive) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(file, zip.Archive.to_bytes(a))?
+}
+
+pub fn edit_apply(file: str, op: str, args: Vec<str>, sheet: Option<u64>, heading: Option<u64>) -> str needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, xml.Error, AppError, office_blood.edit.EditError, std.Malformed } {
+    let bytes = std.sys.Fs.read(file)?
+    let a = zip.Archive.from_bytes(bytes)?
+    let opts = zip.Options.default()
+    let ext = ext_of(file)
+    if (op == "move" || op == "swap") && ext != "docx" {
+        fail office_blood.edit.EditError.NotSupported { what: "move/swap works on docx paragraphs for now" }
+    }
+    if ext == "docx" {
+        let xml = std.text.from_utf8(a.bytes("word/document.xml", opts)?)?
+        if op == "list" {
+            return office_blood.edit.docx_list(xml)?
+        } else if op == "set" {
+            if args.len() < 2 { fail .MissingArgs { op: "set <path> <value>" } }
+            let path = args.get_cloned(0) ?? ""
+            let text = join_args(args[1..], " ")
+            let new_xml = office_blood.edit.docx_set(xml, path, text)?
+            a.put("word/document.xml", std.bytes.of_str(new_xml), .Deflated)?
+            save_archive(file, a)?
+        } else if op == "add" {
+            if args.is_empty() { fail .MissingArgs { op: "add <text>" } }
+            let text = join_args(args, " ")
+            let new_xml = office_blood.edit.docx_add(xml, text, heading ?? 0)?
+            a.put("word/document.xml", std.bytes.of_str(new_xml), .Deflated)?
+            save_archive(file, a)?
+        } else if op == "remove" {
+            if args.is_empty() { fail .MissingArgs { op: "remove <path>" } }
+            let path = args.get_cloned(0) ?? ""
+            let new_xml = office_blood.edit.docx_remove(xml, path)?
+            a.put("word/document.xml", std.bytes.of_str(new_xml), .Deflated)?
+            save_archive(file, a)?
+        } else if op == "move" {
+            if args.len() < 2 { fail .MissingArgs { op: "move <path> <dest>" } }
+            let path = args.get_cloned(0) ?? ""
+            let dest = args.get_cloned(1) ?? ""
+            let new_xml = office_blood.edit.docx_move(xml, path, dest)?
+            a.put("word/document.xml", std.bytes.of_str(new_xml), .Deflated)?
+            save_archive(file, a)?
+        } else if op == "swap" {
+            if args.len() < 2 { fail .MissingArgs { op: "swap <path> <path>" } }
+            let pa = args.get_cloned(0) ?? ""
+            let pb = args.get_cloned(1) ?? ""
+            let new_xml = office_blood.edit.docx_swap(xml, pa, pb)?
+            a.put("word/document.xml", std.bytes.of_str(new_xml), .Deflated)?
+            save_archive(file, a)?
+        } else {
+            fail .UnknownOp { op: op.clone() }
+        }
+    } else if ext == "xlsx" {
+        let paths = office_blood.xlsx.sheet_paths(a, opts)?
+        let idx = sheet ?? 0
+        if idx >= paths.len() { fail office_blood.edit.EditError.IndexOutOfRange { path: "sheet[$idx]", len: paths.len() } }
+        let spath = paths.get_cloned(idx) ?? ""
+        let xml = std.text.from_utf8(a.bytes(spath, opts)?)?
+        if op == "list" {
+            let sheets = office_blood.xlsx.parse(a, opts)?
+            let out: str = ""
+            for i in 0..sheets.len() {
+                let sh = sheets.get_cloned(i) ?? office_blood.xlsx.Sheet { name: "", rows: [], merges: [] }
+                let cols: u64 = 0
+                for row in sh.rows {
+                    if row.len() > cols { cols = row.len() }
+                }
+                out.push("sheet[$i] '${sh.name}': ${sh.rows.len()} rows x $cols cols\n")
+            }
+            return out
+        } else if op == "set" {
+            if args.len() < 2 { fail .MissingArgs { op: "set <ref> <value>" } }
+            let ref_name = args.get_cloned(0) ?? ""
+            let value = join_args(args[1..], " ")
+            let new_xml = office_blood.edit.xlsx_set(xml, ref_name, value)?
+            a.put(spath, std.bytes.of_str(new_xml), .Deflated)?
+            save_archive(file, a)?
+        } else if op == "addrow" {
+            if args.is_empty() { fail .MissingArgs { op: "addrow <cell> [cell...]" } }
+            let line = join_args(args, "\t")
+            let new_xml = office_blood.edit.xlsx_addrow(xml, line)?
+            a.put(spath, std.bytes.of_str(new_xml), .Deflated)?
+            save_archive(file, a)?
+        } else if op == "remove" {
+            if args.is_empty() { fail .MissingArgs { op: "remove <ref>" } }
+            let ref_name = args.get_cloned(0) ?? ""
+            let new_xml = office_blood.edit.xlsx_remove(xml, ref_name)?
+            a.put(spath, std.bytes.of_str(new_xml), .Deflated)?
+            save_archive(file, a)?
+        } else if op == "move-sheet" || op == "swap-sheet" {
+            if args.len() < 2 { fail .MissingArgs { op: op.clone() } }
+            let from = parse_index(args.get_cloned(0) ?? "")?
+            let to = parse_index(args.get_cloned(1) ?? "")?
+            let wb = std.text.from_utf8(a.bytes("xl/workbook.xml", opts)?)?
+            let new_wb = if op == "move-sheet" { office_blood.edit.xlsx_move_sheet(wb, from, to)? } else { office_blood.edit.xlsx_swap_sheets(wb, from, to)? }
+            a.put("xl/workbook.xml", std.bytes.of_str(new_wb), .Deflated)?
+            save_archive(file, a)?
+        } else {
+            fail .UnknownOp { op: op.clone() }
+        }
+    } else if ext == "pptx" {
+        let n = office_blood.pptx.slide_count(a, opts)?
+        if op == "list" {
+            let slides = office_blood.pptx.parse(a, opts)?
+            let out: str = ""
+            for i in 0..slides.len() {
+                let sl = slides.get_cloned(i) ?? office_blood.pptx.Slide { tables: [], title: "", body: [], notes: "" }
+                out.push("slide[$i]")
+                if !sl.title.is_empty() {
+                    out.push(" (${office_blood.truncate_chars(sl.title, 40)})")
+                }
+                out.push(": ${sl.body.len()} body paragraphs\n")
+            }
+            return out
+        } else if op == "set" {
+            if args.len() < 2 { fail .MissingArgs { op: "set slide[i].title|body[j] <value>" } }
+            let path = args.get_cloned(0) ?? ""
+            if !path.starts_with("slide") { fail office_blood.edit.EditError.BadPath { path: path.clone() } }
+            let idx = office_blood.edit.path_index(path)
+            if idx is .None { fail office_blood.edit.EditError.BadPath { path: path.clone() } }
+            let i = idx.unwrap_or(0)
+            if i >= n { fail office_blood.edit.EditError.IndexOutOfRange { path: path.clone(), len: n } }
+            let close = path.find_from("]", 0) ?? std.u64.MAX
+            if close == std.u64.MAX { fail office_blood.edit.EditError.BadPath { path: path.clone() } }
+            let sub = path[(close + 1)..].clone()
+            if sub.starts_with(".") { sub = sub[1..].clone() }
+            let spath = office_blood.pptx.slide_paths_in_order(a,opts)?.get_cloned(i) ?? "ppt/slides/slide${i + 1}.xml"
+            let xml = std.text.from_utf8(a.bytes(spath, opts)?)?
+            let text = join_args(args[1..], " ")
+            let new_xml = office_blood.edit.pptx_set(xml, sub, text)?
+            a.put(spath, std.bytes.of_str(new_xml), .Deflated)?
+            save_archive(file, a)?
+        } else if op == "addslide" {
+            let new_n = n + 1
+            let title: str = ""
+            let body: Vec<str> = []
+            if !args.is_empty() {
+                title = args.get_cloned(0) ?? ""
+                for b in args[1..] { body.push(b.clone()) }
+            }
+            a.put("ppt/slides/slide$new_n.xml", std.bytes.of_str(office_blood.pptx.new_slide_xml(title, body)), .Deflated)?
+            a.put("ppt/slides/_rels/slide$new_n.xml.rels", std.bytes.of_str(office_blood.pptx.slide_rels()), .Deflated)?
+            // content types: one more slide override
+            let ct = std.text.from_utf8(a.bytes("[Content_Types].xml", opts)?)?
+            let ct_pos = ct.find_from("</Types>", 0) ?? std.u64.MAX
+            if ct_pos == std.u64.MAX { fail office_blood.edit.EditError.NotSupported { what: "[Content_Types].xml malformed" } }
+            let ct_ins = "<Override PartName=\"/ppt/slides/slide$new_n.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"/>"
+            a.put("[Content_Types].xml", std.bytes.of_str(office_blood.splice_at(ct, ct_pos, ct_pos, ct_ins)), .Deflated)?
+            // presentation.xml: one more sldId
+            let pres = std.text.from_utf8(a.bytes("ppt/presentation.xml", opts)?)?
+            let sid = office_blood.edit.scan_max_id(pres, "<p:sldId id=\"") + 1
+            let pres_pos = pres.find_from("</p:sldIdLst>", 0) ?? std.u64.MAX
+            if pres_pos == std.u64.MAX { fail office_blood.edit.EditError.NotSupported { what: "presentation.xml malformed" } }
+            // presentation rels: one more relationship
+            let pres_rels = std.text.from_utf8(a.bytes("ppt/_rels/presentation.xml.rels", opts)?)?
+            let rid = office_blood.edit.scan_max_id(pres_rels, "Id=\"rId") + 1
+            let rel_pos = pres_rels.find_from("</Relationships>", 0) ?? std.u64.MAX
+            if rel_pos == std.u64.MAX { fail office_blood.edit.EditError.NotSupported { what: "presentation.xml.rels malformed" } }
+            a.put("ppt/presentation.xml", std.bytes.of_str(office_blood.splice_at(pres, pres_pos, pres_pos, "<p:sldId id=\"$sid\" r:id=\"rId$rid\"/>")), .Deflated)?
+            let rel = "<Relationship Id=\"rId$rid\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide$new_n.xml\"/>"
+            a.put("ppt/_rels/presentation.xml.rels", std.bytes.of_str(office_blood.splice_at(pres_rels, rel_pos, rel_pos, rel)), .Deflated)?
+            save_archive(file, a)?
+        } else if op == "move-slide" || op == "swap-slide" {
+            if args.len() < 2 { fail .MissingArgs { op: op.clone() } }
+            let from = parse_index(args.get_cloned(0) ?? "")?
+            let to = parse_index(args.get_cloned(1) ?? "")?
+            let pres = std.text.from_utf8(a.bytes("ppt/presentation.xml", opts)?)?
+            let new_pres = if op == "move-slide" { office_blood.edit.pptx_move_slide(pres, from, to)? } else { office_blood.edit.pptx_swap_slides(pres, from, to)? }
+            a.put("ppt/presentation.xml", std.bytes.of_str(new_pres), .Deflated)?
+            save_archive(file, a)?
+        } else {
+            fail .UnknownOp { op: op.clone() }
+        }
+    } else {
+        fail .UnknownKind { path: file.clone() }
+    }
+    ""
+}
+
+// Stringify one JSON scalar (strings unescape; numbers/bools keep their lexeme).
+pub fn json_scalar(c: std.json.Cursor) -> str fails { std.json.Bad, std.Malformed } {
+    let k = c.kind()?
+    if k is .Str { c.as_str()? }
+    else if k is .Null { "" }
+    else {
+        let raw = c.raw()?
+        std.text.from_utf8_slice(raw)?
+    }
+}
+
+/// Parse a JSON object of scalars into (key, string-value) pairs.
+pub fn parse_data_vars(text: str) -> Vec<(str, str)> fails { std.json.Bad, std.Malformed } {
+    let cur = std.json.Cursor.new(std.bytes.of_str(text))
+    let out: Vec<(str, str)> = []
+    while (cur.next_field()?) is .Some(f) {
+        let key = f.key_str()?
+        let val = json_scalar(f.value)?
+        out.push((key, val))
+    }
+    out
+}
+
+// Replace every {{key}} occurrence for each var; returns (xml, count).
+fn apply_vars(xml: str, vars: Vec<(str, str)>) -> (str, u64) {
+    let out: str = xml.clone()
+    let n: u64 = 0
+    for v in vars {
+        let needle = "{{${v.0}}}"
+        let repl = office_blood.xml_esc_text(v.1)
+        let at: u64 = 0
+        loop {
+            let p = out.find_from(needle, at) ?? std.u64.MAX
+            if p == std.u64.MAX { break }
+            let pv = p
+            out = office_blood.splice_at(out, pv, pv + needle.len(), repl)
+            n += 1
+            at = pv + repl.len()
+        }
+    }
+    (out, n)
+}
+
+pub fn merge_apply(template: str, out_path: str, vars: Vec<(str, str)>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, xml.Error, AppError, std.Malformed } {
+    let bytes = std.sys.Fs.read(template)?
+    let a = zip.Archive.from_bytes(bytes)?
+    let opts = zip.Options.default()
+    let ext = ext_of(template)
+    let n_subs: u64 = 0
+    if ext == "docx" {
+        let xml = std.text.from_utf8(a.bytes("word/document.xml", opts)?)?
+        let (new_xml, n) = apply_vars(xml, vars)
+        a.put("word/document.xml", std.bytes.of_str(new_xml), .Deflated)?
+        n_subs = n
+    } else if ext == "xlsx" {
+        let paths = office_blood.xlsx.sheet_paths(a, opts)?
+        for p in paths {
+            let xml = std.text.from_utf8(a.bytes(p, opts)?)?
+            let (new_xml, n) = apply_vars(xml, vars)
+            a.put(p, std.bytes.of_str(new_xml), .Deflated)?
+            n_subs += n
+        }
+        if a.find("xl/sharedStrings.xml") is .Some(_) {
+            let xml = std.text.from_utf8(a.bytes("xl/sharedStrings.xml", opts)?)?
+            let (new_xml, n) = apply_vars(xml, vars)
+            a.put("xl/sharedStrings.xml", std.bytes.of_str(new_xml), .Deflated)?
+            n_subs += n
+        }
+    } else if ext == "pptx" {
+        let n_slides = office_blood.pptx.slide_count(a, opts)?
+        for i in 1..(n_slides + 1) {
+            let spath = "ppt/slides/slide$i.xml"
+            let xml = std.text.from_utf8(a.bytes(spath, opts)?)?
+            let (new_xml, n) = apply_vars(xml, vars)
+            a.put(spath, std.bytes.of_str(new_xml), .Deflated)?
+            n_subs += n
+        }
+    } else {
+        fail .UnknownKind { path: template.clone() }
+    }
+    std.sys.Fs.write(out_path, zip.Archive.to_bytes(a))?
+    n_subs
+}
+
+fn part_path(part: str) -> str {
+    if part.starts_with("/") { part[1..].clone() } else { part.clone() }
+}
+
+fn run_merge(template: str, out_path: str, data_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error, xml.Error, AppError, std.json.Bad, std.Malformed } {
+    let data_text = std.sys.Fs.read_text(data_path)?
+    let vars = parse_data_vars(data_text)?
+    let n = merge_apply(template, out_path, vars)?
+    std.sys.Stdio.eprintln("merged $n placeholder occurrence(s)")
+    0
+}
+
+fn run_raw(file: str, part: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error } {
+    let bytes = std.sys.Fs.read(file)?
+    let a = zip.Archive.from_bytes(bytes)?
+    let opts = zip.Options.default()
+    let data = a.bytes(part_path(part), opts)?
+    std.sys.Stdio.write_out(data)?
+    0
+}
+
+fn run_raw_set(file: str, part: str, input: str) -> u8 needs { std.sys.Fs } fails { std.sys.IoError, zip.Error } {
+    let bytes = std.sys.Fs.read(file)?
+    let a = zip.Archive.from_bytes(bytes)?
+    let new_bytes = std.sys.Fs.read(input)?
+    a.put(part_path(part), new_bytes, .Deflated)?
+    std.sys.Fs.write(file, zip.Archive.to_bytes(a))?
+    0
+}
+
+fn parse_index(s: str) -> u64 fails { office_blood.edit.EditError } {
+    try { std.num.parse_u64(s)? } catch { _ => fail .BadPath { path: "expected a number, got '$s'" } }
+}
+
+fn run_get(file: str, path: str, sheet: Option<u64>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error, xml.Error, AppError, office_blood.edit.EditError, std.Malformed } {
+    let bytes = std.sys.Fs.read(file)?
+    let a = zip.Archive.from_bytes(bytes)?
+    let opts = zip.Options.default()
+    let ext = ext_of(file)
+    if ext == "docx" {
+        let xml = std.text.from_utf8(a.bytes("word/document.xml", opts)?)?
+        let text = office_blood.edit.docx_element_text(xml, path)?
+        std.sys.Stdio.write_out(text)?
+    } else if ext == "xlsx" {
+        let sheets = office_blood.xlsx.parse(a, opts)?
+        let idx = sheet ?? 0
+        if idx >= sheets.len() { fail office_blood.edit.EditError.IndexOutOfRange { path: "sheet[$idx]", len: sheets.len() } }
+        let sh = sheets.get_cloned(idx) ?? office_blood.xlsx.Sheet { name: "", rows: [], merges: [] }
+        let col = office_blood.xlsx.ref_col(path)
+        let row = office_blood.xlsx.ref_row(path)
+        if row >= sh.rows.len() { fail office_blood.edit.EditError.IndexOutOfRange { path: path.clone(), len: sh.rows.len() } }
+        let rw = sh.rows.get_cloned(row) ?? []
+        if col >= rw.len() { fail office_blood.edit.EditError.IndexOutOfRange { path: path.clone(), len: rw.len() } }
+        let cell = rw.get_cloned(col) ?? office_blood.xlsx.Cell { resolved: false, xf: 0, text: "", number: false, formula: "", bold: false }
+        std.sys.Stdio.write_out(cell.text)?
+    } else if ext == "pptx" {
+        let slides = office_blood.pptx.parse(a, opts)?
+        if !path.starts_with("slide") { fail office_blood.edit.EditError.BadPath { path: path.clone() } }
+        let idx = office_blood.edit.path_index(path)
+        if idx is .None { fail office_blood.edit.EditError.BadPath { path: path.clone() } }
+        let i = idx.unwrap_or(0)
+        if i >= slides.len() { fail office_blood.edit.EditError.IndexOutOfRange { path: path.clone(), len: slides.len() } }
+        let sl = slides.get_cloned(i) ?? office_blood.pptx.Slide { tables: [], title: "", body: [], notes: "" }
+        let close = path.find_from("]", 0) ?? std.u64.MAX
+        if close == std.u64.MAX { fail office_blood.edit.EditError.BadPath { path: path.clone() } }
+        let sub = path[(close + 1)..].clone()
+        if sub.starts_with(".") { sub = sub[1..].clone() }
+        if sub == "title" {
+            std.sys.Stdio.write_out(sl.title)?
+        } else if sub.starts_with("body") {
+            let k = office_blood.edit.path_index(sub)
+            if k is .None { fail office_blood.edit.EditError.BadPath { path: path.clone() } }
+            let kv = k.unwrap_or(0)
+            if kv >= sl.body.len() { fail office_blood.edit.EditError.IndexOutOfRange { path: path.clone(), len: sl.body.len() } }
+            std.sys.Stdio.write_out(sl.body.get_cloned(kv) ?? "")?
+        } else {
+            fail office_blood.edit.EditError.BadPath { path: path.clone() }
+        }
+    } else {
+        fail .UnknownKind { path: file.clone() }
+    }
+    0
+}
+
+fn run_dump(file: str, out: Option<str>, parts: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error, xml.Error, AppError } {
+    let script = if parts { office_blood.dump.dump_parts(file)? } else { office_blood.dump.dump_file(file)? }
+    if out is .Some(path) {
+        std.sys.Fs.write(path, std.bytes.of_str(script))?
+    } else {
+        std.sys.Stdio.write_out(script)?
+    }
+    0
+}
+
+fn run_replay(script_path: str, out: str) -> u8 needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, std.json.Bad, std.Malformed, AppError } {
+    let script = std.sys.Fs.read_text(script_path)?
+    office_blood.dump.replay(script, out)?
+    0
+}
+
+fn run_edit(file: str, op: str, args: Vec<str>, sheet: Option<u64>, heading: Option<u64>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error, xml.Error, AppError, office_blood.edit.EditError, std.Malformed } {
+    let out = edit_apply(file, op, args, sheet, heading)?
+    if !out.is_empty() {
+        std.sys.Stdio.write_out(out)?
+    }
+    0
+}
+
+struct ScriptOp {
+    op: str,
+    args: Vec<str>,
+    sheet: Option<u64>,
+    heading: Option<u64>,
+}
+
+fn parse_script(script: str) -> Vec<ScriptOp> fails { AppError } {
+    let ops: Vec<ScriptOp> = []
+    for line in script.lines() {
+        let t: str = line.trim()
+        if t.is_empty() || t.starts_with("#") { continue }
+        let toks: Vec<str> = []
+        for tok in t.split(" ") {
+            if !tok.is_empty() { toks.push(tok.clone()) }
+        }
+        if toks.is_empty() { continue }
+        let op = toks.get_cloned(0) ?? ""
+        let args: Vec<str> = []
+        let sheet: Option<u64> = .None
+        let heading: Option<u64> = .None
+        let i: u64 = 1
+        while i < toks.len() {
+            let tok = toks.get_cloned(i) ?? ""
+            if tok == "-s" {
+                let v = toks.get_cloned(i + 1) ?? ""
+                sheet = .Some(std.num.parse_u64(v) ?? 0)
+                i += 1
+            } else if tok == "-H" {
+                let v = toks.get_cloned(i + 1) ?? ""
+                heading = .Some(std.num.parse_u64(v) ?? 0)
+                i += 1
+            } else {
+                args.push(tok)
+            }
+            i += 1
+        }
+        ops.push(ScriptOp { op: op, args: args, sheet: sheet, heading: heading })
+    }
+    ops
+}
+
+pub fn batch_apply(file: str, ops: Vec<ScriptOp>) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error, xml.Error, AppError, office_blood.edit.EditError, std.Malformed } {
+    let bytes = std.sys.Fs.read(file)?
+    let a = zip.Archive.from_bytes(bytes)?
+    let opts = zip.Options.default()
+    let ext = ext_of(file)
+    let applied: u64 = 0
+    if ext == "docx" {
+        for so in ops {
+            let xml = std.text.from_utf8(a.bytes("word/document.xml", opts)?)?
+            if so.op == "list" {
+                std.sys.Stdio.write_out(office_blood.edit.docx_list(xml)?)?
+            } else if so.op == "set" {
+                if so.args.len() < 2 { fail AppError.MissingArgs { op: "set <path> <value>" } }
+                let path = so.args.get_cloned(0) ?? ""
+                let text = join_args(so.args[1..], " ")
+                a.put("word/document.xml", std.bytes.of_str(office_blood.edit.docx_set(xml, path, text)?), .Deflated)?
+            } else if so.op == "add" {
+                if so.args.is_empty() { fail AppError.MissingArgs { op: "add <text>" } }
+                let text = join_args(so.args, " ")
+                a.put("word/document.xml", std.bytes.of_str(office_blood.edit.docx_add(xml, text, so.heading ?? 0)?), .Deflated)?
+            } else if so.op == "remove" {
+                if so.args.is_empty() { fail AppError.MissingArgs { op: "remove <path>" } }
+                let path = so.args.get_cloned(0) ?? ""
+                a.put("word/document.xml", std.bytes.of_str(office_blood.edit.docx_remove(xml, path)?), .Deflated)?
+            } else if so.op == "move" || so.op == "swap" {
+                if so.args.len() < 2 { fail AppError.MissingArgs { op: so.op.clone() } }
+                let pa = so.args.get_cloned(0) ?? ""
+                let pb = so.args.get_cloned(1) ?? ""
+                let new_xml = if so.op == "move" { office_blood.edit.docx_move(xml, pa, pb)? } else { office_blood.edit.docx_swap(xml, pa, pb)? }
+                a.put("word/document.xml", std.bytes.of_str(new_xml), .Deflated)?
+            } else {
+                fail AppError.UnknownOp { op: so.op.clone() }
+            }
+            applied += 1
+        }
+    } else if ext == "xlsx" {
+        let paths = office_blood.xlsx.sheet_paths(a, opts)?
+        for so in ops {
+            let idx = so.sheet ?? 0
+            if idx >= paths.len() { fail office_blood.edit.EditError.IndexOutOfRange { path: "sheet[$idx]", len: paths.len() } }
+            let spath = paths.get_cloned(idx) ?? ""
+            let xml = std.text.from_utf8(a.bytes(spath, opts)?)?
+            if so.op == "set" {
+                if so.args.len() < 2 { fail AppError.MissingArgs { op: "set <ref> <value>" } }
+                let ref_name = so.args.get_cloned(0) ?? ""
+                let value = join_args(so.args[1..], " ")
+                a.put(spath, std.bytes.of_str(office_blood.edit.xlsx_set(xml, ref_name, value)?), .Deflated)?
+            } else if so.op == "addrow" {
+                if so.args.is_empty() { fail AppError.MissingArgs { op: "addrow <cell> [cell...]" } }
+                let line = join_args(so.args, "\t")
+                a.put(spath, std.bytes.of_str(office_blood.edit.xlsx_addrow(xml, line)?), .Deflated)?
+            } else if so.op == "remove" {
+                if so.args.is_empty() { fail AppError.MissingArgs { op: "remove <ref>" } }
+                let ref_name = so.args.get_cloned(0) ?? ""
+                a.put(spath, std.bytes.of_str(office_blood.edit.xlsx_remove(xml, ref_name)?), .Deflated)?
+            } else if so.op == "move-sheet" || so.op == "swap-sheet" {
+                if so.args.len() < 2 { fail AppError.MissingArgs { op: so.op.clone() } }
+                let from = parse_index(so.args.get_cloned(0) ?? "")?
+                let to = parse_index(so.args.get_cloned(1) ?? "")?
+                let wb = std.text.from_utf8(a.bytes("xl/workbook.xml", opts)?)?
+                let new_wb = if so.op == "move-sheet" { office_blood.edit.xlsx_move_sheet(wb, from, to)? } else { office_blood.edit.xlsx_swap_sheets(wb, from, to)? }
+                a.put("xl/workbook.xml", std.bytes.of_str(new_wb), .Deflated)?
+            } else {
+                fail AppError.UnknownOp { op: so.op.clone() }
+            }
+            applied += 1
+        }
+    } else if ext == "pptx" {
+        for so in ops {
+            let n = office_blood.pptx.slide_count(a, opts)?
+            if so.op == "list" {
+                let slides = office_blood.pptx.parse(a, opts)?
+                let out: str = ""
+                for i in 0..slides.len() {
+                    let sl = slides.get_cloned(i) ?? office_blood.pptx.Slide { tables: [], title: "", body: [], notes: "" }
+                    out.push("slide[$i]")
+                    if !sl.title.is_empty() { out.push(" (${office_blood.truncate_chars(sl.title, 40)})") }
+                    out.push(": ${sl.body.len()} body paragraphs\n")
+                }
+                std.sys.Stdio.write_out(out)?
+            } else if so.op == "set" {
+                if so.args.len() < 2 { fail AppError.MissingArgs { op: "set slide[i].title|body[j] <value>" } }
+                let path = so.args.get_cloned(0) ?? ""
+                if !path.starts_with("slide") { fail office_blood.edit.EditError.BadPath { path: path.clone() } }
+                let idx = office_blood.edit.path_index(path)
+                if idx is .None { fail office_blood.edit.EditError.BadPath { path: path.clone() } }
+                let i = idx.unwrap_or(0)
+                if i >= n { fail office_blood.edit.EditError.IndexOutOfRange { path: path.clone(), len: n } }
+                let close = path.find_from("]", 0) ?? std.u64.MAX
+                if close == std.u64.MAX { fail office_blood.edit.EditError.BadPath { path: path.clone() } }
+                let sub = path[(close + 1)..].clone()
+                if sub.starts_with(".") { sub = sub[1..].clone() }
+                let spath = office_blood.pptx.slide_paths_in_order(a,opts)?.get_cloned(i) ?? "ppt/slides/slide${i + 1}.xml"
+                let xml = std.text.from_utf8(a.bytes(spath, opts)?)?
+                let text = join_args(so.args[1..], " ")
+                a.put(spath, std.bytes.of_str(office_blood.edit.pptx_set(xml, sub, text)?), .Deflated)?
+            } else if so.op == "addslide" {
+                let new_n = n + 1
+                let title: str = ""
+                let body: Vec<str> = []
+                if !so.args.is_empty() {
+                    title = so.args.get_cloned(0) ?? ""
+                    for b in so.args[1..] { body.push(b.clone()) }
+                }
+                a.put("ppt/slides/slide$new_n.xml", std.bytes.of_str(office_blood.pptx.new_slide_xml(title, body)), .Deflated)?
+                a.put("ppt/slides/_rels/slide$new_n.xml.rels", std.bytes.of_str(office_blood.pptx.slide_rels()), .Deflated)?
+                let ct = std.text.from_utf8(a.bytes("[Content_Types].xml", opts)?)?
+                let ct_pos = ct.find_from("</Types>", 0) ?? std.u64.MAX
+                if ct_pos == std.u64.MAX { fail office_blood.edit.EditError.NotSupported { what: "[Content_Types].xml malformed" } }
+                let ct_ins = "<Override PartName=\"/ppt/slides/slide$new_n.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"/>"
+                a.put("[Content_Types].xml", std.bytes.of_str(office_blood.splice_at(ct, ct_pos, ct_pos, ct_ins)), .Deflated)?
+                let pres = std.text.from_utf8(a.bytes("ppt/presentation.xml", opts)?)?
+                let sid = office_blood.edit.scan_max_id(pres, "<p:sldId id=\"") + 1
+                let pres_pos = pres.find_from("</p:sldIdLst>", 0) ?? std.u64.MAX
+                if pres_pos == std.u64.MAX { fail office_blood.edit.EditError.NotSupported { what: "presentation.xml malformed" } }
+                let pres_rels = std.text.from_utf8(a.bytes("ppt/_rels/presentation.xml.rels", opts)?)?
+                let rid = office_blood.edit.scan_max_id(pres_rels, "Id=\"rId") + 1
+                let rel_pos = pres_rels.find_from("</Relationships>", 0) ?? std.u64.MAX
+                if rel_pos == std.u64.MAX { fail office_blood.edit.EditError.NotSupported { what: "presentation.xml.rels malformed" } }
+                a.put("ppt/presentation.xml", std.bytes.of_str(office_blood.splice_at(pres, pres_pos, pres_pos, "<p:sldId id=\"$sid\" r:id=\"rId$rid\"/>")), .Deflated)?
+                let rel = "<Relationship Id=\"rId$rid\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide$new_n.xml\"/>"
+                a.put("ppt/_rels/presentation.xml.rels", std.bytes.of_str(office_blood.splice_at(pres_rels, rel_pos, rel_pos, rel)), .Deflated)?
+            } else if so.op == "move-slide" || so.op == "swap-slide" {
+                if so.args.len() < 2 { fail AppError.MissingArgs { op: so.op.clone() } }
+                let from = parse_index(so.args.get_cloned(0) ?? "")?
+                let to = parse_index(so.args.get_cloned(1) ?? "")?
+                let pres = std.text.from_utf8(a.bytes("ppt/presentation.xml", opts)?)?
+                let new_pres = if so.op == "move-slide" { office_blood.edit.pptx_move_slide(pres, from, to)? } else { office_blood.edit.pptx_swap_slides(pres, from, to)? }
+                a.put("ppt/presentation.xml", std.bytes.of_str(new_pres), .Deflated)?
+            } else {
+                fail AppError.UnknownOp { op: so.op.clone() }
+            }
+            applied += 1
+        }
+    } else {
+        fail AppError.UnknownFormat { format: ext }
+    }
+    save_archive(file, a)?
+    applied
+}
+
+fn run_batch(file: str, script_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error, xml.Error, AppError, office_blood.edit.EditError, std.Malformed } {
+    let script = std.sys.Fs.read(script_path)?
+    let ops = parse_script(std.text.from_utf8(script)?)?
+    let n = batch_apply(file, ops)?
+    std.sys.Stdio.write_out("applied=$n operations\n")?
+    0
+}
+
+fn run_query(file: str, sel: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error, xml.Error, AppError, std.Malformed } {
+    let out = office_blood.query.query_file(file, sel)?
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+fn run_validate(file: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error, xml.Error, std.Malformed } {
+    let out = office_blood.query.validate_file(file)?
+    std.sys.Stdio.write_out(out)?
+    if out.starts_with("ok") { 0 } else { 3 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let cmd = cli.parse<Cmd>(std.os.args())?
+        match cmd {
+            Cmd.Read { file, format, out } => run_read(file, format, out)?,
+            Cmd.Create { format, out, input } => run_create(format, out, input)?,
+            Cmd.Info { file } => run_info(file)?,
+            Cmd.Edit { file, op, args, sheet, heading } => run_edit(file, op, args, sheet, heading)?,
+            Cmd.Batch { file, script } => run_batch(file, script)?,
+            Cmd.Query { file, sel } => run_query(file, sel)?,
+            Cmd.Validate { file } => run_validate(file)?,
+            Cmd.Merge { template, out, data } => run_merge(template, out, data)?,
+            Cmd.Raw { file, part } => run_raw(file, part)?,
+            Cmd.RawSet { file, part, input } => run_raw_set(file, part, input)?,
+            Cmd.Get { file, path, sheet } => run_get(file, path, sheet)?,
+            Cmd.Dump { file, out, parts } => run_dump(file, out, parts)?,
+            Cmd.Replay { script, out } => run_replay(script, out)?,
+            Cmd.Mcp {} => office_blood.agent.run(),
+        }
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("office-blood: file read/write error")
+            1
+        },
+        zip.Error.Truncated => {
+            std.sys.Stdio.eprintln("office-blood: zip container is truncated")
+            2
+        },
+        zip.Error.Malformed => {
+            std.sys.Stdio.eprintln("office-blood: zip container is malformed")
+            2
+        },
+        zip.Error.InvalidName { .. } => {
+            std.sys.Stdio.eprintln("office-blood: invalid zip entry name")
+            2
+        },
+        zip.Error.DuplicateEntry => {
+            std.sys.Stdio.eprintln("office-blood: duplicate zip entry")
+            2
+        },
+        zip.Error.Overlap => {
+            std.sys.Stdio.eprintln("office-blood: overlapping zip entries")
+            2
+        },
+        zip.Error.Unsupported { .. } => {
+            std.sys.Stdio.eprintln("office-blood: unsupported zip feature (encrypted?)")
+            2
+        },
+        zip.Error.TooManyEntries { .. } => {
+            std.sys.Stdio.eprintln("office-blood: too many zip entries")
+            2
+        },
+        zip.Error.ArchiveTooLarge { .. } => {
+            std.sys.Stdio.eprintln("office-blood: zip archive too large")
+            2
+        },
+        zip.Error.EntryTooLarge { .. } => {
+            std.sys.Stdio.eprintln("office-blood: zip entry too large")
+            2
+        },
+        zip.Error.AggregateTooLarge { .. } => {
+            std.sys.Stdio.eprintln("office-blood: zip entries exceed the size budget")
+            2
+        },
+        zip.Error.InflatedTooLarge { .. } => {
+            std.sys.Stdio.eprintln("office-blood: inflated size exceeds the budget")
+            2
+        },
+        zip.Error.SizeMismatch => {
+            std.sys.Stdio.eprintln("office-blood: zip size mismatch (file corrupt?)")
+            2
+        },
+        zip.Error.CrcMismatch => {
+            std.sys.Stdio.eprintln("office-blood: CRC mismatch (file corrupt?)")
+            2
+        },
+        zip.Error.Missing => {
+            std.sys.Stdio.eprintln("office-blood: expected part missing (not a valid Office document?)")
+            2
+        },
+        xml.Error.Malformed { .. } => {
+            std.sys.Stdio.eprintln("office-blood: malformed XML in document")
+            3
+        },
+        xml.Error.Truncated { .. } => {
+            std.sys.Stdio.eprintln("office-blood: truncated XML in document")
+            3
+        },
+        xml.Error.TooLarge { .. } => {
+            std.sys.Stdio.eprintln("office-blood: XML token too large")
+            3
+        },
+        xml.Error.TooManyAttributes { .. } => {
+            std.sys.Stdio.eprintln("office-blood: too many XML attributes")
+            3
+        },
+        xml.Error.WrongState { .. } => {
+            std.sys.Stdio.eprintln("office-blood: scanner in wrong state")
+            3
+        },
+        AppError.UnknownFormat { format } => {
+            std.sys.Stdio.eprintln("office-blood: unknown format '$format' (want text|markdown|html|tsv or docx|xlsx|pptx)")
+            4
+        },
+        AppError.UnknownKind { path } => {
+            std.sys.Stdio.eprintln("office-blood: cannot recognize '$path' (want .docx, .xlsx or .pptx)")
+            4
+        },
+        AppError.MissingArgs { op } => {
+            std.sys.Stdio.eprintln("office-blood: '$op' needs more arguments")
+            4
+        },
+        AppError.BadSelector { sel } => {
+            std.sys.Stdio.eprintln("office-blood: bad selector: $sel")
+            4
+        },
+        AppError.UnknownOp { op } => {
+            std.sys.Stdio.eprintln("office-blood: unknown operation '$op' (see 'office-blood edit --help')")
+            4
+        },
+        office_blood.edit.EditError.BadPath { path } => {
+            std.sys.Stdio.eprintln("office-blood: bad path '$path'")
+            4
+        },
+        office_blood.edit.EditError.IndexOutOfRange { path, len } => {
+            std.sys.Stdio.eprintln("office-blood: '$path' out of range (valid: 0..$len)")
+            4
+        },
+        office_blood.edit.EditError.NotSupported { what } => {
+            std.sys.Stdio.eprintln("office-blood: not supported: $what")
+            4
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("office-blood: invalid UTF-8 in input")
+            3
+        },
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("office-blood: invalid JSON in input")
+            4
+        },
+        u => cli.report(u),
+    }
+}
+
+test "reads real.docx end to end" {
+    provide { std.sys.Host } {
+        let text = read_doc("real.docx", "markdown")?
+        assert text_has(text, "# 真实文档测试")
+        assert text_has(text, "**加粗**")
+    }
+}
+
+test "reads real.xlsx end to end" {
+    provide { std.sys.Host } {
+        let text = read_doc("real.xlsx", "tsv")?
+        assert text_has(text, "苹果\t10\t3.5")
+    }
+}
+
+test "reads real.pptx end to end" {
+    provide { std.sys.Host } {
+        let text = read_doc("real.pptx", "text")?
+        assert text_has(text, "演示文稿标题")
+    }
+}
+
+test "create then read back docx" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("in.md", "# 标题\n\n正文 **粗**\n")?
+        create_doc("docx", "out.docx", "in.md")?
+        let text = read_doc("out.docx", "markdown")?
+        assert text_has(text, "# 标题")
+        assert text_has(text, "**粗**")
+    }
+}
+
+test "create then read back xlsx" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("in.tsv", "a\tb\n1\t2\n")?
+        create_doc("xlsx", "out.xlsx", "in.tsv")?
+        let text = read_doc("out.xlsx", "tsv")?
+        assert text_has(text, "a\tb")
+        assert text_has(text, "1\t2")
+    }
+}
+
+test "create then read back pptx" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("in.txt", "# 页\n行一\n行二\n")?
+        create_doc("pptx", "out.pptx", "in.txt")?
+        let text = read_doc("out.pptx", "text")?
+        assert text_has(text, "页")
+        assert text_has(text, "行二")
+    }
+}
+
+test "edit docx end to end via run_edit" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("e.md", "# 标题\n\n正文\n")?
+        create_doc("docx", "e.docx", "e.md")?
+        let args: Vec<str> = ["p[0]", "新", "标题"]
+        run_edit("e.docx", "set", args, .None, .None)?
+        let add: Vec<str> = ["结尾"]
+        run_edit("e.docx", "add", add, .None, .None)?
+        let text = read_doc("e.docx", "markdown")?
+        assert text_has(text, "# 新 标题")
+        assert text_has(text, "正文")
+        assert text_has(text, "结尾")
+    }
+}
+
+test "edit xlsx end to end via run_edit" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("e.tsv", "a\tb\n1\t2\n")?
+        create_doc("xlsx", "e.xlsx", "e.tsv")?
+        let args: Vec<str> = ["A1", "X"]
+        run_edit("e.xlsx", "set", args, .None, .None)?
+        let row: Vec<str> = ["c", "3"]
+        run_edit("e.xlsx", "addrow", row, .None, .None)?
+        let text = read_doc("e.xlsx", "tsv")?
+        assert text_has(text, "X\tb")
+        assert text_has(text, "c\t3")
+    }
+}
+
+test "merge replaces placeholders end to end" {
+    provide { std.sys.MemFs } {
+        office_blood.create_from_text("docx", "tpl.docx", "# {{title}}\n\n你好 {{name}}\n")?
+        std.sys.write_text("data.json", "{\"title\": \"报告\", \"name\": \"张三\"}")?
+        let vars = parse_data_vars(std.sys.Fs.read_text("data.json")?)?
+        let n = merge_apply("tpl.docx", "out.docx", vars)?
+        assert n == 2
+        let text = read_doc("out.docx", "markdown")?
+        assert text_has(text, "# 报告")
+        assert text_has(text, "你好 张三")
+    }
+}
+
+test "create xlsx from csv" {
+    provide { std.sys.MemFs } {
+        create_from_text("csv", "c.xlsx", "a,b\n1,2\n")?
+        let text = read_doc("c.xlsx", "tsv")?
+        assert text_has(text, "a\tb")
+        assert text_has(text, "1\t2")
+    }
+}
+
+test "get returns one element" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        create_from_text("docx", "g.docx", "甲\n\n乙\n")?
+        create_from_text("pptx", "g.pptx", "# 页题\n\n要点\n")?
+        run_get("g.docx", "p[1]", .None)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "乙"
+        run_get("g.pptx", "slide[0].title", .None)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "乙页题"
+    }
+}
+
+test "raw-set replaces a part" {
+    provide { std.sys.MemFs } {
+        create_from_text("docx", "r.docx", "原文\n")?
+        let new_doc = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>替换后</w:t></w:r></w:p></w:body></w:document>"
+        std.sys.write_text("newpart.xml", new_doc)?
+        run_raw_set("r.docx", "/word/document.xml", "newpart.xml")?
+        let text = read_doc("r.docx", "text")?
+        assert text_has(text, "替换后")
+        assert !text_has(text, "原文")
+    }
+}
+
+test "edit move-sheet and move-slide reorder" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let sheets: Vec<office_blood.xlsx.Sheet> = []
+        sheets.push(office_blood.xlsx.Sheet { name: "S1", rows: [], merges: [] })
+        sheets.push(office_blood.xlsx.Sheet { name: "S2", rows: [], merges: [] })
+        std.sys.Fs.write("w.xlsx", office_blood.xlsx.build(sheets)?)?
+        run_edit("w.xlsx", "move-sheet", ["0", "1"], .None, .None)?
+        let info = info_text("w.xlsx")?
+        let i1 = info.find_from("S1", 0) ?? 0
+        let i2 = info.find_from("S2", 0) ?? 0
+        assert i2 < i1
+        create_from_text("pptx", "d.pptx", "# 甲\n\n# 乙\n")?
+        run_edit("d.pptx", "move-slide", ["0", "1"], .None, .None)?
+        let text = read_doc("d.pptx", "text")?
+        let iy = text.find_from("乙", 0) ?? 0
+        let ia = text.find_from("甲", 0) ?? 0
+        assert iy < ia
+    }
+}
+
+test "edit pptx end to end via run_edit" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("e.txt", "# 第一页\n行一\n")?
+        create_doc("pptx", "e.pptx", "e.txt")?
+        let args: Vec<str> = ["slide[0].title", "改过标题"]
+        run_edit("e.pptx", "set", args, .None, .None)?
+        let add: Vec<str> = ["第二页", "新要点"]
+        run_edit("e.pptx", "addslide", add, .None, .None)?
+        let text = read_doc("e.pptx", "text")?
+        assert text_has(text, "改过标题")
+        assert text_has(text, "第二页")
+        assert text_has(text, "新要点")
+    }
+}

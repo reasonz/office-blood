@@ -1,0 +1,438 @@
+namespace office_blood.pptx
+
+fn palette(data: [u8]) -> Map<str,str> fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(data)
+    s.finish()
+    let colors: Map<str,str> = Map.new()
+    let slot: str = ""
+    let slots: Vec<str> = ["accent1","accent2","accent3","accent4","accent5","accent6","dk1","dk2","lt1","lt2"]
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if token.kind is .StartTag {
+                    for name in slots { if token.named(b,name) { slot = name.clone() } }
+                }
+                if !slot.is_empty() && (token.kind is .StartTag | .EmptyTag) {
+                    if token.named(b,"srgbClr") || token.named(b,"sysClr") {
+                        let key = if token.named(b,"sysClr") { "lastClr" } else { "val" }
+                        let v = office_blood.attr_str(token.attr(b,key),b)
+                        if office_blood.docx.rgb(v) { colors.insert(slot.clone(),v) }
+                        slot = ""
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    colors
+}
+
+// Render cached categories and values without opening embedded workbooks.
+pub fn chart_html(data: [u8]) -> str fails { xml.Error } {
+    let sheets: Vec<office_blood.xlsx.Sheet> = []
+    chart_data(data,sheets)?
+}
+
+pub fn chart_data(data: [u8], sheets: Vec<office_blood.xlsx.Sheet>) -> str fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(data)
+    s.finish()
+    let out: str = ""
+    let part: str = ""
+    let name: str = ""
+    let labels: Vec<str> = []
+    let values: Vec<f64> = []
+    let in_series = false
+    let capture = false
+    let in_f = false
+    let cat_ref: str = ""
+    let val_ref: str = ""
+    let name_ref: str = ""
+    let column = false
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if token.kind is .StartTag | .EmptyTag {
+                    if token.named(b,"barDir") { column = office_blood.attr_str(token.attr(b,"val"),b) == "col" }
+                    if token.named(b,"ser") { in_series = true; cat_ref = ""; val_ref = ""; name_ref = ""; name = ""; labels = []; values = [] }
+                    if in_series {
+                        if token.named(b,"cat") { part = "labels" }
+                        if token.named(b,"val") { part = "values" }
+                        if token.named(b,"tx") { part = "name" }
+                        if token.named(b,"f") && token.kind is .StartTag { in_f = true }
+                        if token.named(b,"v") && token.kind is .StartTag { capture = true }
+                    }
+                } else if token.kind is .Text && in_f {
+                    let ref_text = xml.decode(token.content(b))
+                    if part == "labels" { cat_ref = ref_text }
+                    else if part == "values" { val_ref = ref_text }
+                    else if part == "name" { name_ref = ref_text }
+                } else if token.kind is .Text && capture {
+                    let v = xml.decode(token.content(b))
+                    if part == "name" { name = v }
+                    else if part == "labels" { labels.push(v) }
+                    else if part == "values" {
+                        let number: Option<f64> = try { .Some(std.num.parse_f64(v)?) } catch { std.Malformed { .. } => .None }
+                        if number is .Some(n) {
+                            if !std.f64.is_nan(n) && !std.f64.is_infinite(n) { values.push(n) }
+                        }
+                    }
+                } else if token.kind is .EndTag {
+                    if token.named(b,"f") { in_f = false }
+                    if token.named(b,"v") { capture = false }
+                    if token.named(b,"tx") || token.named(b,"cat") || token.named(b,"val") { part = "" }
+                    if token.named(b,"ser") {
+                        in_series = false
+                        if !sheets.is_empty() {
+                            if labels.is_empty() { labels = office_blood.xlsx.chart_range(cat_ref,sheets) }
+                            if name.is_empty() { name = office_blood.xlsx.chart_range(name_ref,sheets).get_cloned(0) ?? "" }
+                            if values.is_empty() {
+                                let numbers = office_blood.xlsx.chart_range(val_ref,sheets)
+                                for number in numbers {
+                                    let n = std.num.parse_f64(number) ?? 0.0
+                                    if !std.f64.is_nan(n) && !std.f64.is_infinite(n) { values.push(n) }
+                                }
+                            }
+                        }
+                        if values.is_empty() { continue }
+                        let peak = 0.0
+                        let low = 0.0
+                        for v in values {
+                            if v > peak { peak = v }
+                            if v < low { low = v }
+                        }
+                        if !column || labels.len() != values.len() {
+                            out.push("<div>${office_blood.html_esc(name)}")
+                            for j in 0..values.len() {
+                                let label = labels.get_cloned(j) ?? ""
+                                out.push("<p>${office_blood.html_esc(label)} ${office_blood.xlsx.fe_fmt(values[j])}</p>")
+                            }
+                            out.push("</div>")
+                            continue
+                        }
+                        let scale = if peak > low { 192.0 / (peak - low) } else { 1.0 }
+                        let step = 440.0 / std.u64.to_f64(values.len())
+                        let baseline = 52.0 + peak * scale
+                        out.push("<svg viewBox='0 0 480 300' width='100%' height='100%' role='img'><title>${office_blood.html_esc(name)}</title><text x='240' y='24' text-anchor='middle'>${office_blood.html_esc(name)}</text>")
+                        out.push("<path d='M20 ${baseline}H460' stroke='#888'/>")
+                        for j in 0..values.len() {
+                            let v = values[j]
+                            let x = 20.0 + (std.u64.to_f64(j) + 0.5) * step
+                            let h = std.f64.abs(v) * scale
+                            let top = if v < 0.0 { baseline } else { baseline - h }
+                            let label_y = if v < 0.0 { baseline + h + 15.0 } else { top - 6.0 }
+                            out.push("<rect x='${x-step*0.29}' y='${top}' width='${step*0.58}' height='${h}' fill='#4472C4'/>")
+                            out.push("<text x='${x}' y='${label_y}' text-anchor='middle'>${office_blood.xlsx.fe_fmt(v)}</text><text x='${x}' y='284' text-anchor='middle'>${office_blood.html_esc(labels[j])}</text>")
+                        }
+                        out.push("</svg>")
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
+}
+
+fn slide_media(a: zip.Archive, opts: zip.Options, path: str) -> Map<str,str> fails { xml.Error, zip.Error } {
+    let out: Map<str,str> = Map.new()
+    let rel = path.replace("ppt/slides/","ppt/slides/_rels/")
+    rel.push(".rels")
+    if a.find(rel) is .None { return out }
+    let s = xml.Scanner.new()
+    s.push(a.bytes(rel,opts)?)
+    s.finish()
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if (token.kind is .StartTag | .EmptyTag) && token.named(b,"Relationship") {
+                    let id = office_blood.attr_str(token.attr(b,"Id"),b)
+                    let target = office_blood.attr_str(token.attr(b,"Target"),b)
+                    let typ = office_blood.attr_str(token.attr(b,"Type"),b)
+                    if typ.ends_with("/image") {
+                        let url = office_blood.media_url(a,opts,"ppt",target)?
+                        if !url.is_empty() { out.insert(id,"<img alt='' src='${url}' style='width:100%;height:100%'>") }
+                    } else if typ.ends_with("/chart") && target.starts_with("../charts/") && !target[3..].contains("..") {
+                        let cp = "ppt/${target[3..]}"
+                        if a.find(cp) is .Some(_) {
+                            let data = a.bytes(cp,opts)?
+                            out.insert(id,chart_html(data.view_of())?)
+                        }
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
+}
+
+fn percent(n: u64,total: u64) -> f64 {
+    std.u64.to_f64(n) * 100.0 / std.u64.to_f64(total)
+}
+
+fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str>, boxes: Map<str,Box>, w: u64, h: u64) -> str fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(data)
+    s.finish()
+    let objects: str = ""
+    let active = false
+    let x: u64 = 0
+    let y: u64 = 0
+    let cx: u64 = 0
+    let cy: u64 = 0
+    let ti: u64 = 0
+    let geometry: str = ""
+    let content: str = ""
+    let fill: str = ""
+    let in_fill = false
+    let in_line = false
+    let in_props = false
+    let in_t = false
+    let in_table = false
+    let placeholder: str = ""
+    let title = false
+    let run_style: str = ""
+    let align: str = ""
+    let font: str = ""
+    let positioned = false
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                let k = token.kind
+                let shape = token.named(b,"sp") || token.named(b,"pic") || token.named(b,"graphicFrame")
+                if k is .StartTag | .EmptyTag {
+                    if shape && k is .StartTag {
+                        active = true
+                        x = 0; y = 0; cx = 0; cy = 0
+                        content = ""; geometry = ""; fill = ""; font = ""; align = ""
+                        placeholder = ""; run_style = ""; title = false; in_props = false; in_line = false; in_fill = false
+                    }
+                    if !active { continue }
+                    if token.named(b,"tbl") {
+                        in_table = true
+                        let rows = slide.tables.get_cloned(ti) ?? []
+                        ti += 1
+                        content.push("<table>")
+                        for row in rows {
+                            content.push("<tr>")
+                            for cell in row {
+                                content.push("<td>")
+                                content.push(office_blood.html_esc(cell).replace("\n","<br>"))
+                                content.push("</td>")
+                            }
+                            content.push("</tr>")
+                        }
+                        content.push("</table>")
+                    }
+                    if in_table { continue }
+                    if token.named(b,"ph") {
+                        let typ = office_blood.attr_str(token.attr(b,"type"),b)
+                        placeholder = office_blood.attr_str(token.attr(b,"idx"),b)
+                        if placeholder.is_empty() { placeholder = "0" }
+                        title = typ == "title" || typ == "ctrTitle"
+                        if typ == "ctrTitle" || typ == "subTitle" { align = "text-align:center;" }
+                    } else if token.named(b,"off") {
+                        x = office_blood.attr_num(token.attr(b,"x"),b)
+                        y = office_blood.attr_num(token.attr(b,"y"),b)
+                    } else if token.named(b,"ext") && token.attr(b,"cx") is .Some(_) {
+                        cx = office_blood.attr_num(token.attr(b,"cx"),b)
+                        cy = office_blood.attr_num(token.attr(b,"cy"),b)
+                    } else if token.named(b,"prstGeom") { geometry = office_blood.attr_str(token.attr(b,"prst"),b) }
+                    else if token.named(b,"blip") { content.push(media.lookup(office_blood.attr_str(token.attr(b,"embed"),b)) ?? "") }
+                    else if token.named(b,"chart") { content.push(media.lookup(office_blood.attr_str(token.attr(b,"id"),b)) ?? "") }
+                    else if token.named(b,"spPr") { in_props = k is .StartTag }
+                    else if token.named(b,"solidFill") { in_fill = k is .StartTag }
+                    else if token.named(b,"ln") { in_line = k is .StartTag }
+                    else if in_fill && !in_line && (token.named(b,"srgbClr") || token.named(b,"schemeClr")) {
+                        let val = office_blood.attr_str(token.attr(b,"val"),b)
+                        let rgb = if token.named(b,"schemeClr") { colors.lookup(val) ?? "" } else { val.clone() }
+                        if office_blood.docx.rgb(rgb) {
+                            if in_props { fill = "background-color:#${rgb};color:white;" }
+                            else { run_style.push("color:#${rgb};") }
+                        }
+                    } else if token.named(b,"rPr") {
+                        let sz = office_blood.attr_num(token.attr(b,"sz"),b)
+                        if sz > 0 && sz <= 400000 { run_style.push("font-size:${percent(sz,w)*127.0}cqw;") }
+                        if office_blood.attr_str(token.attr(b,"b"),b) == "1" { run_style.push("font-weight:bold;") }
+                        if office_blood.attr_str(token.attr(b,"i"),b) == "1" { run_style.push("font-style:italic;") }
+                    } else if token.named(b,"pPr") {
+                        let al = office_blood.attr_str(token.attr(b,"algn"),b)
+                        if al == "ctr" { align = "text-align:center;" }
+                        if al == "r" { align = "text-align:right;" }
+                    } else if token.named(b,"t") { in_t = k is .StartTag }
+                    else if token.named(b,"br") { content.push("<br>") }
+                    else if token.named(b,"p") && !content.is_empty() { content.push("<br>") }
+                } else if k is .Text && in_t && !in_table {
+                    let value = office_blood.html_esc(xml.decode(token.content(b)))
+                    if run_style.is_empty() { content.push(value) }
+                    else { content.push("<span style='${run_style}'>${value}</span>") }
+                } else if k is .EndTag && active {
+                    if token.named(b,"tbl") { in_table = false }
+                    if in_table { continue }
+                    if token.named(b,"t") { in_t = false }
+                    if token.named(b,"r") { run_style = "" }
+                    if token.named(b,"spPr") { in_props = false }
+                    if token.named(b,"ln") { in_line = false }
+                    if token.named(b,"solidFill") { in_fill = false }
+                    if shape {
+                        active = false
+                        if content.is_empty() && fill.is_empty() { continue }
+                        if (cx == 0 || cy == 0) && !placeholder.is_empty() {
+                            if boxes.lookup(placeholder) is .Some(rect) {
+                                x = rect.x; y = rect.y; cx = rect.w; cy = rect.h
+                            }
+                        }
+                        if cx == 0 || cy == 0 {
+                            x = w / 20; cx = w - w / 10
+                            y = if title { h / 20 } else { h / 4 }
+                            cy = if title { h / 7 } else { h / 2 }
+                        } else { positioned = true }
+                        if title { font = "font-size:4cqw;font-weight:bold;" }
+                        if geometry == "ellipse" { fill.push("border-radius:50%;") }
+                        if geometry == "roundRect" { fill.push("border-radius:1.5cqw;") }
+                        if !fill.is_empty() && align.is_empty() { align = "text-align:center;" }
+                        let box = "left:${percent(x,w)}%;top:${percent(y,h)}%;width:${percent(cx,w)}%;height:${percent(cy,h)}%;"
+                        objects.push("<div class='obj' style='${box}${fill}${font}${align}'><div>${content}</div></div>\n")
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    if !positioned { return "" }
+    "<section class='canvas' style='aspect-ratio:${w}/${h}'>${objects}</section>\n"
+}
+
+pub fn presentation_html(a: zip.Archive, opts: zip.Options, slides: Vec<Slide>) -> str fails { zip.Error, xml.Error } {
+    let paths = slide_paths_in_order(a,opts) ?? []
+    if paths.len() != slides.len() || paths.is_empty() { return to_html(slides) }
+    let s = xml.Scanner.new()
+    s.push(a.bytes("ppt/presentation.xml",opts)?)
+    s.finish()
+    let w: u64 = 9144000
+    let h: u64 = 6858000
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if token.named(b,"sldSz") {
+                    let width = office_blood.attr_num(token.attr(b,"cx"),b)
+                    let height = office_blood.attr_num(token.attr(b,"cy"),b)
+                    if width > 0 && height > 0 { w = width; h = height }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    let colors: Map<str,str> = Map.new()
+    if a.find("ppt/theme/theme1.xml") is .Some(_) {
+        let theme = a.bytes("ppt/theme/theme1.xml",opts)?
+        colors = palette(theme.view_of())?
+    }
+    let layouts: Vec<str> = []
+    for i in 0..paths.len() {
+        let path = paths[i].clone()
+        let data = a.bytes(path,opts)?
+        let media = slide_media(a,opts,path)?
+        let boxes: Map<str,Box> = Map.new()
+        let layout = related(a,opts,path,"slides","slideLayout")?
+        if !layout.is_empty() {
+            let master = related(a,opts,layout,"slideLayouts","slideMaster")?
+            if !master.is_empty() {
+                let m = a.bytes(master,opts)?
+                inherit_boxes(m.view_of(),mut boxes)?
+            }
+            let l = a.bytes(layout,opts)?
+            inherit_boxes(l.view_of(),mut boxes)?
+        }
+        layouts.push(draw_slide(data.view_of(),slides[i],media,colors,boxes,w,h)?)
+    }
+    html_pages(slides,layouts)
+}
+
+@derive(Copy)
+struct Box {
+    x: u64,
+    y: u64,
+    w: u64,
+    h: u64,
+}
+
+// A slide's placeholder index links it to the layout. A layout shape
+// without its own transform falls back to the master's placeholder.
+fn inherit_boxes(data: [u8], mut boxes: Map<str,Box>) fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(data)
+    s.finish()
+    let key: str = ""
+    let x: u64 = 0
+    let y: u64 = 0
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if token.kind is .StartTag | .EmptyTag {
+                    if token.named(b,"sp") { key = ""; x = 0; y = 0 }
+                    else if token.named(b,"ph") {
+                        key = office_blood.attr_str(token.attr(b,"idx"),b)
+                        if key.is_empty() { key = "0" }
+                    } else if token.named(b,"off") {
+                        x = office_blood.attr_num(token.attr(b,"x"),b)
+                        y = office_blood.attr_num(token.attr(b,"y"),b)
+                    } else if token.named(b,"ext") && !key.is_empty() {
+                        let w = office_blood.attr_num(token.attr(b,"cx"),b)
+                        let h = office_blood.attr_num(token.attr(b,"cy"),b)
+                        if w > 0 && h > 0 { boxes.insert(key.clone(),Box { x:x,y:y,w:w,h:h }) }
+                    }
+                } else if token.kind is .EndTag && token.named(b,"sp") { key = "" }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+}
+
+fn related(a: zip.Archive,opts: zip.Options,path: str,folder: str,kind: str) -> str fails { zip.Error, xml.Error } {
+    let rp = path.replace("ppt/${folder}/","ppt/${folder}/_rels/")
+    rp.push(".rels")
+    if a.find(rp) is .None { return "" }
+    let s = xml.Scanner.new()
+    s.push(a.bytes(rp,opts)?)
+    s.finish()
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if (token.kind is .StartTag | .EmptyTag) && token.named(b,"Relationship") {
+                    let typ = office_blood.attr_str(token.attr(b,"Type"),b)
+                    if typ.ends_with("/${kind}") {
+                        let t = office_blood.attr_str(token.attr(b,"Target"),b)
+                        let next = if t.starts_with("../") { "ppt/${t[3..]}" } else if t.starts_with("/ppt/") { t[1..].clone() } else { "" }
+                        if !next.is_empty() && !next.contains("..") && a.find(next) is .Some(_) { return next }
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    ""
+}
+
+test "slide layout, graphics and chart values are preserved in HTML" {
+    provide { std.sys.Host } {
+        let page = office_blood.read_doc("bench/integration/review.pptx","html")?
+        assert page.contains("aspect-ratio:9144000/6858000")
+        assert page.contains("border-radius:50%")
+        assert page.contains("data:image/png;base64,")
+        assert page.contains("<svg")
+        assert page.contains(">49</text>")
+        let inherited = office_blood.read_doc("real.pptx","html")?
+        assert inherited.contains("left:7.5%")
+        assert inherited.contains("left:5.0%")
+    }
+}

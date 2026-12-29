@@ -1,0 +1,86 @@
+namespace office_blood.xlsx
+
+pub fn chart_range(formula: str, sheets: Vec<Sheet>) -> Vec<str> {
+    let out: Vec<str> = []
+    for sh in sheets {
+        let quoted = "'${sh.name.replace("'", "''")}'!"
+        let plain = "${sh.name}!"
+        let n = if formula.starts_with(quoted) { quoted.len() } else if formula.starts_with(plain) { plain.len() } else { 0 }
+        if n == 0 { continue }
+        let endpoints = formula[n..].clone().replace("$","").split(":")
+        let start = endpoints.get_cloned(0) ?? ""
+        let end = endpoints.get_cloned(1) ?? start.clone()
+        let r = ref_row(start)
+        let c = ref_col(start)
+        let last = ref_row(end)
+        let col_end = ref_col(end)
+        if last >= sh.rows.len() || r > last || c > col_end || col_end >= 16384 || (r != last && c != col_end) { return [] }
+        for i in r..(last+1) {
+            let row = sh.rows.get_cloned(i) ?? []
+            for j in c..(col_end+1) {
+                let cell = row.get_cloned(j) ?? empty()
+                out.push(cell.text)
+            }
+        }
+        break
+    }
+    out
+}
+
+fn drawing_targets(a: zip.Archive,opts: zip.Options,path: str,folder: str) -> Vec<str> fails { xml.Error, zip.Error } {
+    let out: Vec<str> = []
+    let rels = path.replace("xl/${folder}/","xl/${folder}/_rels/")
+    rels.push(".rels")
+    if a.find(rels) is .None { return out }
+    let s = xml.Scanner.new()
+    s.push(a.bytes(rels,opts)?)
+    s.finish()
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if (token.kind is .StartTag | .EmptyTag) && token.named(b,"Relationship") {
+                    if office_blood.attr_str(token.attr(b,"TargetMode"),b) == "External" { continue }
+                    let target = office_blood.attr_str(token.attr(b,"Target"),b)
+                    let full = if target.starts_with("/xl/") { target.clone() }
+                        else if target.starts_with("../") { "/xl/${target[3..]}" } else { "" }
+                    if !full.is_empty() && !full.contains("..") && a.find(full[1..]) is .Some(_) {
+                        out.push(full)
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
+}
+
+fn drawing_html(a: zip.Archive,opts: zip.Options,path: str,sheets: Vec<Sheet>) -> str fails { xml.Error, zip.Error } {
+    let out: str = ""
+    let targets = drawing_targets(a,opts,path,"worksheets")?
+    for item in targets {
+        if !item.starts_with("/xl/drawings/") { continue }
+        let drawings = drawing_targets(a,opts,item[1..],"drawings")?
+        for target in drawings {
+            if target.starts_with("/xl/charts/") && target.ends_with(".xml") {
+                let chart = a.bytes(target[1..],opts)?
+                let html = office_blood.pptx.chart_data(chart.view_of(),sheets)?
+                if !html.is_empty() { out.push("<figure style='max-width:560px;margin:1em 0'>${html}</figure>") }
+            } else if target.starts_with("/xl/media/") {
+                let src = office_blood.media_url(a,opts,"xl",target)?
+                if !src.is_empty() { out.push("<img alt='' style='max-width:100%' src='${src}'>") }
+            }
+        }
+    }
+    out
+}
+
+test "worksheet chart ranges and embedded images render together" {
+    provide { std.sys.Host } {
+        let html = office_blood.read_doc("bench/integration/dashboard.xlsx","html")?
+        assert html.contains("<svg")
+        assert html.contains("data:image/png;base64,")
+        assert html.contains(">1月</text>")
+        assert html.contains(">35</text>")
+    }
+}

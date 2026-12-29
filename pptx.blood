@@ -1,0 +1,584 @@
+// Presentation model: parse PresentationML slides (.pptx), render to
+// text/Markdown/HTML, and build minimal .pptx files.
+namespace office_blood.pptx
+
+pub struct Slide {
+    pub tables: Vec<Vec<Vec<str>>>,
+    pub title: str,
+    pub body: Vec<str>,
+    pub notes: str,
+}
+
+const NS_A: str = "http://schemas.openxmlformats.org/drawingml/2006/main"
+const NS_P: str = "http://schemas.openxmlformats.org/presentationml/2006/main"
+const NS_R: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+fn parse_slide(xml_bytes: [u8]) -> Slide fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(xml_bytes)
+    s.finish()
+    let title: str = ""
+    let body: Vec<str> = []
+    let tables: Vec<Vec<Vec<str>>> = []
+    let table: Vec<Vec<str>> = []
+    let row: Vec<str> = []
+    let cell: str = ""
+    let in_table = false
+    let in_cell = false
+    let in_sp = false
+    let sp_title = false
+    let shape_paras: Vec<str> = []
+    let cur_para: str = ""
+    let in_t = false
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let buf = s.buffer()
+                let kind = token.kind
+                if kind is .StartTag | .EmptyTag {
+                    if token.named(buf, "tbl") && kind is .StartTag {
+                        in_table = true
+                        table = []
+                    } else if in_table && token.named(buf, "tr") {
+                        row = []
+                    } else if in_table && token.named(buf, "tc") {
+                        cell = ""
+                        in_cell = kind is .StartTag
+                        if !in_cell { row.push("") }
+                    } else if token.named(buf, "br") && (in_sp || in_cell) {
+                        cur_para.push("\n")
+                    } else if token.named(buf, "sp") {
+                        if kind is .StartTag {
+                            in_sp = true
+                            sp_title = false
+                            shape_paras = []
+                            cur_para = ""
+                        }
+                    } else if token.named(buf, "ph") {
+                        if in_sp {
+                            let a = token.attr(buf, "type")
+                            if a is .Some(at) {
+                                let v = at.value(buf)
+                                if v == "title" || v == "ctrTitle" { sp_title = true }
+                            }
+                        }
+                    } else if token.named(buf, "p") {
+                        if kind is .StartTag && (in_sp || in_cell) { cur_para = "" }
+                    } else if token.named(buf, "t") {
+                        in_t = kind is .StartTag
+                    }
+                } else if kind is .EndTag {
+                    if token.named(buf, "tbl") && in_table {
+                        tables.push(table.clone())
+                        in_table = false
+                    } else if in_table && token.named(buf, "tr") {
+                        table.push(row.clone())
+                    } else if in_cell && token.named(buf, "tc") {
+                        row.push(cell.clone())
+                        in_cell = false
+                    } else if token.named(buf, "sp") {
+                        if in_sp {
+                            if sp_title {
+                                if !shape_paras.is_empty() { title = shape_paras[0].clone() }
+                                for i in 1..shape_paras.len() {
+                                    if !shape_paras[i].trim().is_empty() { body.push(shape_paras[i].clone()) }
+                                }
+                            } else {
+                                for p in shape_paras {
+                                    if !p.trim().is_empty() { body.push(p.clone()) }
+                                }
+                            }
+                        }
+                        in_sp = false
+                    } else if token.named(buf, "p") {
+                        if in_cell {
+                            if !cell.is_empty() { cell.push("\n") }
+                            cell.push(cur_para)
+                        } else if in_sp && !cur_para.trim().is_empty() { shape_paras.push(cur_para.clone()) }
+                        cur_para = ""
+                    } else if token.named(buf, "t") {
+                        in_t = false
+                    }
+                } else if kind is .Text && in_t && (in_sp || in_cell) {
+                    cur_para.push(xml.decode(token.content(buf)))
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    Slide { tables: tables, title: title, body: body, notes: "" }
+}
+
+// Speaker notes for one slide part ("" when absent). Skips slide-number,
+// header, footer and date placeholders.
+fn parse_notes(archive: zip.Archive, opts: zip.Options, slide_path: str) -> str fails { zip.Error, xml.Error } {
+    if !slide_path.starts_with("ppt/slides/") { return "" }
+    let rest = slide_path[11..]
+    let rels_path = "ppt/slides/_rels/${rest}.rels"
+    if archive.find(rels_path) is .None { return "" }
+    let rels = archive.bytes(rels_path, opts)?
+    let target: str = ""
+    let sc = xml.Scanner.new()
+    sc.push(rels.view_of())
+    sc.finish()
+    loop {
+        match sc.next()? {
+            .Token { token } => {
+                let buf = sc.buffer()
+                let kind = token.kind
+                if (kind is .StartTag | .EmptyTag) && token.named(buf, "Relationship") {
+                    let ty = token.attr(buf, "Type")
+                    if ty is .Some(t) {
+                        let tv = t.value(buf)
+                        if tv.ends_with("notesSlide") {
+                            let tg = token.attr(buf, "Target")
+                            if tg is .Some(g) { target = g.value(buf) }
+                        }
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    if target.is_empty() { return "" }
+    let notes_path: str = ""
+    if target.starts_with("/ppt/") { notes_path = target[1..].clone() }
+    else if target.starts_with("../") {
+        notes_path = "ppt/${target[3..]}"
+    } else {
+        notes_path = "ppt/slides/${target}"
+    }
+    if archive.find(notes_path) is .None { return "" }
+    let nd = archive.bytes(notes_path, opts)?
+    let s2 = xml.Scanner.new()
+    s2.push(nd.view_of())
+    s2.finish()
+    let notes_out: Vec<str> = []
+    let in_sp = false
+    let sp_ph: str = ""
+    let sp_text: str = ""
+    let in_t = false
+    loop {
+        match s2.next()? {
+            .Token { token } => {
+                let buf = s2.buffer()
+                let kind = token.kind
+                if kind is .StartTag {
+                    if token.named(buf, "sp") { in_sp = true; sp_ph = ""; sp_text = "" }
+                    else if token.named(buf, "ph") && in_sp {
+                        let a = token.attr(buf, "type")
+                        if a is .Some(at) { sp_ph = at.value(buf) }
+                    } else if token.named(buf, "p") && in_sp && !sp_text.is_empty() {
+                        notes_out.push(sp_text.clone())
+                        sp_text = ""
+                    } else if token.named(buf, "t") && in_sp {
+                        in_t = true
+                    }
+                } else if kind is .EmptyTag {
+                    if token.named(buf, "ph") && in_sp {
+                        let a = token.attr(buf, "type")
+                        if a is .Some(at) { sp_ph = at.value(buf) }
+                    }
+                } else if kind is .EndTag {
+                    if token.named(buf, "sp") {
+                        let skip = sp_ph == "sldNum" || sp_ph == "hdr" || sp_ph == "ftr" || sp_ph == "dt"
+                        if in_sp && !skip && !sp_text.is_empty() { notes_out.push(sp_text.clone()) }
+                        in_sp = false
+                    } else if token.named(buf, "t") {
+                        in_t = false
+                    }
+                } else if kind is .Text && in_t {
+                    sp_text.push(xml.decode(token.content(buf)))
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    let out: str = ""
+    let ni: u64 = 0
+    while ni < notes_out.len() {
+        if ni > 0 { out.push("\n") }
+        out.push(notes_out.get_cloned(ni) ?? "")
+        ni += 1
+    }
+    out
+}
+
+// Slide part paths in sldIdLst display order (empty when unreadable).
+pub fn slide_paths_in_order(archive: zip.Archive, opts: zip.Options) -> Vec<str> fails { zip.Error, xml.Error, std.Malformed } {
+    let pres = archive.bytes("ppt/presentation.xml", opts)?
+    let pres_str = std.text.from_utf8(pres)?
+    let rels = archive.bytes("ppt/_rels/presentation.xml.rels", opts)?
+    let rels_str = std.text.from_utf8(rels)?
+    let targets: Map<str, str> = Map.new()
+    let rs = xml.Scanner.new()
+    rs.push(std.bytes.of_str(rels_str))
+    rs.finish()
+    loop {
+        match rs.next()? {
+            .Token { token } => {
+                let buf = rs.buffer()
+                if (token.kind is .StartTag | .EmptyTag) && token.named(buf, "Relationship") {
+                    let a_id = token.attr(buf, "Id")
+                    let a_target = token.attr(buf, "Target")
+                    if a_id is .Some(ai) && a_target is .Some(at) {
+                        targets.insert(ai.value(buf), at.value(buf))
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    let out: Vec<str> = []
+    let ps = xml.Scanner.new()
+    ps.push(std.bytes.of_str(pres_str))
+    ps.finish()
+    loop {
+        match ps.next()? {
+            .Token { token } => {
+                let buf = ps.buffer()
+                if (token.kind is .StartTag | .EmptyTag) && token.named(buf, "sldId") {
+                    let a = token.attr_qualified(buf, "r:id")
+                    if a is .Some(at) {
+                        let rid = at.value(buf)
+                        let target = targets.lookup(rid) ?? ""
+                        if !target.is_empty() {
+                            let path = if target.starts_with("/") { target[1..].clone() }
+                            else if target.starts_with("ppt/") { target.clone() }
+                            else { "ppt/$target" }
+                            out.push(path)
+                        }
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
+}
+
+/// Parse every slide of an open .pptx archive, in sldIdLst display order
+/// (falling back to filename order when the presentation part is unreadable).
+pub fn parse(archive: zip.Archive, opts: zip.Options) -> Vec<Slide> fails { zip.Error, xml.Error } {
+    let ordered = slide_paths_in_order(archive,opts) ?? []
+    if !ordered.is_empty() {
+        let slides: Vec<Slide> = []
+        for path in ordered {
+            let data = archive.bytes(path, opts)?
+            let sl = parse_slide(data.view_of())?
+            let notes = parse_notes(archive,opts,path)?
+            slides.push(Slide { tables: sl.tables, title: sl.title, body: sl.body, notes: notes })
+        }
+        return slides
+    }
+    let slides: Vec<Slide> = []
+    loop (n: u64 = 1) {
+        let path = "ppt/slides/slide$n.xml"
+        if archive.find(path) is .None { break }
+        let data = archive.bytes(path, opts)?
+        let sl = parse_slide(data.view_of())?
+        let notes = parse_notes(archive,opts,path)?
+        slides.push(Slide { tables: sl.tables, title: sl.title, body: sl.body, notes: notes })
+        continue(n + 1)
+    }
+    slides
+}
+
+pub fn to_text(slides: Vec<Slide>) -> str {
+    let out: str = ""
+    for i in 0..slides.len() {
+        let sl = slides.get_cloned(i) ?? Slide { tables: [], title: "", body: [], notes: "" }
+        out.push("--- Slide ${i + 1} ---\n")
+        if !sl.title.is_empty() {
+            out.push(sl.title)
+            out.push("\n")
+        }
+        for b in sl.body {
+            out.push(b)
+            out.push("\n")
+        }
+        for table in sl.tables {
+            for row in table {
+                for cell in row {
+                    if !cell.is_empty() { out.push(cell); out.push("\n") }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn to_markdown(slides: Vec<Slide>) -> str {
+    let out: str = ""
+    for sl in slides {
+        if !sl.title.is_empty() {
+            out.push("# ")
+            out.push(sl.title)
+            out.push("\n")
+        }
+        for b in sl.body {
+            out.push(b)
+            out.push("\n")
+        }
+        for table in sl.tables {
+            out.push("\n")
+            let first = true
+            for row in table {
+                out.push("|")
+                for cell in row {
+                    out.push(cell.replace("|", "\\|").replace("\n", "<br>"))
+                    out.push("|")
+                }
+                out.push("\n")
+                if first {
+                    out.push("|")
+                    for _cell in row { out.push("---|") }
+                    out.push("\n")
+                    first = false
+                }
+            }
+        }
+        out.push("\n")
+    }
+    out
+}
+
+pub fn to_html(slides: Vec<Slide>) -> str {
+    html_pages(slides,[])
+}
+
+fn html_pages(slides: Vec<Slide>, layouts: Vec<str>) -> str {
+    let index: u64 = 0
+    let out: str = "<!DOCTYPE html>\n<html>\n<head>\n<meta charset='utf-8'>\n<title>office-blood</title>\n<style>body{font-family:-apple-system,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;margin:0;background:#3a3f44;padding:24px}section{background:#fff;border-radius:6px;margin:0 auto 20px;max-width:900px;min-height:200px;padding:32px 40px;box-shadow:0 2px 8px rgba(0,0,0,.4)}section h1{margin-top:0;font-size:1.7em}section ul{line-height:1.7}table{border-collapse:collapse}td{border:1px solid #bbb;padding:5px 10px}.canvas{position:relative;padding:0;container-type:inline-size;overflow:hidden;min-height:0;border-radius:0;max-width:1200px}.obj{position:absolute;display:grid;align-items:center;font-size:2.3cqw;overflow:hidden;white-space:pre-wrap}.obj>div{width:100%;min-width:0}.obj:has(img,table,svg)>div{height:100%;min-height:0}.obj:has(img,table,svg){grid-template-rows:100%}.obj img{display:block}.obj table{width:100%;height:100%;table-layout:fixed;font-size:1.8cqw}.obj td{padding:.3cqw 1cqw;overflow-wrap:anywhere}.obj svg text{font-size:15px}</style>\n</head>\n<body>\n"
+    for sl in slides {
+        let page = layouts.get_cloned(index) ?? ""
+        index += 1
+        if !page.is_empty() { out.push(page); continue }
+        out.push("<section>\n")
+        if !sl.title.is_empty() {
+            out.push("<h1>")
+            out.push(office_blood.html_esc(sl.title))
+            out.push("</h1>\n")
+        }
+        for b in sl.body {
+            out.push("<p>")
+            out.push(office_blood.html_esc(b).replace("\n", "<br>"))
+            out.push("</p>\n")
+        }
+        for table in sl.tables {
+            out.push("<table>\n")
+            for row in table {
+                out.push("<tr>")
+                for cell in row {
+                    out.push("<td>")
+                    out.push(office_blood.html_esc(cell).replace("\n", "<br>"))
+                    out.push("</td>")
+                }
+                out.push("</tr>\n")
+            }
+            out.push("</table>\n")
+        }
+        out.push("</section>\n")
+    }
+    out.push("</body>\n</html>\n")
+    out
+}
+
+fn esc(s: str) -> str {
+    office_blood.xml_esc_text(s)
+}
+
+fn text_shape(shape_id: u64, is_title: bool, paras: Vec<str>) -> str {
+    let out: str = "<p:sp><p:nvSpPr><p:cNvPr id=\"$shape_id\" name=\"Shape $shape_id\"/><p:cNvSpPr/><p:nvPr>"
+    if is_title {
+        out.push("<p:ph type=\"title\"/>")
+    } else {
+        out.push("<p:ph idx=\"1\"/>")
+    }
+    out.push("</p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>")
+    for p in paras {
+        out.push("<a:p><a:r><a:rPr lang=\"zh-CN\"/><a:t>")
+        out.push(esc(p))
+        out.push("</a:t></a:r></a:p>")
+    }
+    out.push("</p:txBody></p:sp>")
+    out
+}
+
+/// Build one slide's XML (title shape + body shape) from plain strings.
+pub fn new_slide_xml(title: str, body: Vec<str>) -> str {
+    slide_xml(Slide { tables: [], title: title.clone(), body: body.clone(), notes: "" })
+}
+
+/// The rels part every slide needs (points at slideLayout1).
+pub fn slide_rels() -> str {
+    SLIDE_RELS.clone()
+}
+
+/// Number of slides present (slide1.xml, slide2.xml, ... contiguous).
+pub fn slide_count(archive: zip.Archive, opts: zip.Options) -> u64 fails { zip.Error } {
+    let n: u64 = 0
+    loop (k: u64 = 1) {
+        if archive.find("ppt/slides/slide$k.xml") is .None { break }
+        n = k
+        continue(k + 1)
+    }
+    n
+}
+
+fn slide_xml(sl: Slide) -> str {
+    let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<p:sld xmlns:a=\"$NS_A\" xmlns:r=\"$NS_R\" xmlns:p=\"$NS_P\"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"
+    let next_id: u64 = 2
+    if !sl.title.is_empty() {
+        let tp: Vec<str> = [sl.title.clone()]
+        out.push(text_shape(next_id, true, tp))
+        next_id += 1
+    }
+    if !sl.body.is_empty() {
+        out.push(text_shape(next_id, false, sl.body))
+    }
+    out.push("</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>")
+    out
+}
+
+const THEME: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Office\"><a:themeElements><a:clrScheme name=\"Office\"><a:dk1><a:sysClr val=\"windowText\" lastClr=\"000000\"/></a:dk1><a:lt1><a:sysClr val=\"window\" lastClr=\"FFFFFF\"/></a:lt1><a:dk2><a:srgbClr val=\"44546A\"/></a:dk2><a:lt2><a:srgbClr val=\"E7E6E6\"/></a:lt2><a:accent1><a:srgbClr val=\"4472C4\"/></a:accent1><a:accent2><a:srgbClr val=\"ED7D31\"/></a:accent2><a:accent3><a:srgbClr val=\"A5A5A5\"/></a:accent3><a:accent4><a:srgbClr val=\"FFC000\"/></a:accent4><a:accent5><a:srgbClr val=\"5B9BD5\"/></a:accent5><a:accent6><a:srgbClr val=\"70AD47\"/></a:accent6><a:hlink><a:srgbClr val=\"0563C1\"/></a:hlink><a:folHlink><a:srgbClr val=\"954F72\"/></a:folHlink></a:clrScheme><a:fontScheme name=\"Office\"><a:majorFont><a:latin typeface=\"Calibri Light\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/></a:majorFont><a:minorFont><a:latin typeface=\"Calibri\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/></a:minorFont></a:fontScheme><a:fmtScheme name=\"Office\"><a:fillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w=\"6350\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln><a:ln w=\"12700\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln><a:ln w=\"19050\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"
+
+const MASTER: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<p:sldMaster xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld><p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/><p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst></p:sldMaster>"
+
+const MASTER_RELS: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\" Target=\"../theme/theme1.xml\"/></Relationships>"
+
+const LAYOUT: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<p:sldLayout xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" type=\"title\"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>"
+
+const LAYOUT_RELS: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster\" Target=\"../slideMasters/slideMaster1.xml\"/></Relationships>"
+
+const SLIDE_RELS: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/></Relationships>"
+
+const RELS_ROOT_PPTX: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"ppt/presentation.xml\"/></Relationships>"
+
+/// Build a minimal .pptx (OPC zip) from slides.
+pub fn build(slides: Vec<Slide>) -> Vec<u8> fails { zip.Error } {
+    let ct: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/ppt/presentation.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml\"/><Override PartName=\"/ppt/slideMasters/slideMaster1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml\"/><Override PartName=\"/ppt/slideLayouts/slideLayout1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml\"/><Override PartName=\"/ppt/theme/theme1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.theme+xml\"/>"
+    for i in 0..slides.len() {
+        ct.push("<Override PartName=\"/ppt/slides/slide${i + 1}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"/>")
+    }
+    ct.push("</Types>")
+    let pres: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<p:presentation xmlns:a=\"$NS_A\" xmlns:r=\"$NS_R\" xmlns:p=\"$NS_P\"><p:sldMasterIdLst><p:sldMasterId id=\"2147483648\" r:id=\"rId1\"/></p:sldMasterIdLst><p:sldIdLst>"
+    let pres_rels: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster\" Target=\"slideMasters/slideMaster1.xml\"/>"
+    for i in 0..slides.len() {
+        let sid = 256 + i
+        let rid = i + 2
+        pres.push("<p:sldId id=\"$sid\" r:id=\"rId$rid\"/>")
+        pres_rels.push("<Relationship Id=\"rId$rid\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide${i + 1}.xml\"/>")
+    }
+    pres.push("</p:sldIdLst><p:sldSz cx=\"12192000\" cy=\"6858000\"/><p:notesSz cx=\"6858000\" cy=\"9144000\"/></p:presentation>")
+    pres_rels.push("</Relationships>")
+    let a = zip.Archive.new()
+    a.put("[Content_Types].xml", std.bytes.of_str(ct), .Deflated)?
+    a.put("_rels/.rels", std.bytes.of_str(RELS_ROOT_PPTX), .Deflated)?
+    a.put("ppt/presentation.xml", std.bytes.of_str(pres), .Deflated)?
+    a.put("ppt/_rels/presentation.xml.rels", std.bytes.of_str(pres_rels), .Deflated)?
+    a.put("ppt/theme/theme1.xml", std.bytes.of_str(THEME), .Deflated)?
+    a.put("ppt/slideMasters/slideMaster1.xml", std.bytes.of_str(MASTER), .Deflated)?
+    a.put("ppt/slideMasters/_rels/slideMaster1.xml.rels", std.bytes.of_str(MASTER_RELS), .Deflated)?
+    a.put("ppt/slideLayouts/slideLayout1.xml", std.bytes.of_str(LAYOUT), .Deflated)?
+    a.put("ppt/slideLayouts/_rels/slideLayout1.xml.rels", std.bytes.of_str(LAYOUT_RELS), .Deflated)?
+    for i in 0..slides.len() {
+        let sl = slides.get_cloned(i) ?? Slide { tables: [], title: "", body: [], notes: "" }
+        a.put("ppt/slides/slide${i + 1}.xml", std.bytes.of_str(slide_xml(sl)), .Deflated)?
+        a.put("ppt/slides/_rels/slide${i + 1}.xml.rels", std.bytes.of_str(SLIDE_RELS), .Deflated)?
+    }
+    zip.Archive.to_bytes(a)
+}
+
+/// Parse slides-text into slides: a "#" line starts a slide (its title),
+/// following lines become body paragraphs. For `create pptx`.
+pub fn from_slides_text(text: str) -> Vec<Slide> {
+    let slides: Vec<Slide> = []
+    let title: str = ""
+    let body: Vec<str> = []
+    for line in text.lines() {
+        let t = line.trim()
+        if t.starts_with("#") {
+            if !title.is_empty() || !body.is_empty() {
+                slides.push(Slide { tables: [], title: title.clone(), body: body.clone(), notes: "" })
+            }
+            let level: u64 = 0
+            for c in t.chars() {
+                if c == 35 { level += 1 } else { break }
+            }
+            title = t[level..].clone().trim()
+            body = []
+        } else if !t.is_empty() {
+            body.push(t.clone())
+        }
+    }
+    if !title.is_empty() || !body.is_empty() {
+        slides.push(Slide { tables: [], title: title, body: body, notes: "" })
+    }
+    slides
+}
+
+
+test "speaker notes are parsed and queried" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("notes.pptx")?
+        let a = zip.Archive.from_bytes(bytes.view_of())?
+        let opts = zip.Options.default()
+        let slides = parse(a, opts)?
+        assert slides.len() == 2
+        assert slides[0].title == "备注测试"
+        assert slides[0].notes == "这是演讲者备注\n第二行备注"
+        assert slides[1].notes.is_empty()
+        let q = office_blood.query.query_pptx(slides, "slide[0]")?
+        assert office_blood.text_has(q, "notes")
+        assert office_blood.text_has(q, "第二行备注")
+    }
+}
+
+test "parses the python-pptx fixture" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("real.pptx")?
+        let a = zip.Archive.from_bytes(bytes.view_of())?
+        let opts = zip.Options.default()
+        let slides = parse(a, opts)?
+        assert slides.len() == 2
+        assert slides[0].title == "演示文稿标题"
+        assert office_blood.text_has(to_text(slides), "副标题行")
+        assert slides[1].title == "第二页"
+        assert office_blood.text_has(to_markdown(slides), "# 第二页")
+        assert office_blood.text_has(to_html(slides), "<h1>演示文稿标题</h1>")
+    }
+}
+
+test "pptx build round-trips" {
+    let body: Vec<str> = ["要点一", "要点二"]
+    let slides: Vec<Slide> = [Slide { tables: [], title: "标题页", body: body, notes: "" }]
+    let bytes = build(slides)?
+    let a2 = zip.Archive.from_bytes(bytes.view_of())?
+    let opts = zip.Options.default()
+    let slides2 = parse(a2, opts)?
+    assert slides2.len() == 1
+    assert slides2[0].title == "标题页"
+    assert slides2[0].body.len() == 2
+    assert slides2[0].body[0] == "要点一"
+}
+
+test "from_slides_text splits on hash lines" {
+    let slides = from_slides_text("# 第一页\n内容A\n内容B\n# 第二页\n内容C\n")
+    assert slides.len() == 2
+    assert slides[0].title == "第一页"
+    assert slides[0].body.len() == 2
+    assert slides[1].title == "第二页"
+    assert slides[1].body[0] == "内容C"
+}
+test "slide tables retain empty cells when rendering" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("bench/corpus/sparse.pptx")?
+        let a = zip.Archive.from_bytes(bytes.view_of())?
+        let slides = parse(a, zip.Options.default())?
+        assert slides[0].tables[0][0][1] == ""
+        assert to_html(slides).contains("<td></td><td>100</td><td>完成</td>")
+        assert to_markdown(slides).contains("|区域||备注|")
+        assert to_text(slides).contains("区域\n备注\n100\n完成")
+    }
+}

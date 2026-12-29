@@ -1,0 +1,71 @@
+// Shared helpers for the office-blood modules.
+namespace office_blood
+
+/// True when `needle` occurs anywhere in `text`.
+pub fn text_has(text: str, needle: str) -> bool {
+    (text.find_from(needle, 0) ?? text.len()) < text.len()
+}
+
+/// Escape a string for an HTML text node.
+pub fn html_esc(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+/// Escape a string for an XML text node (tabs/newlines as numeric refs).
+pub fn xml_esc_text(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\t", "&#9;").replace("\n", "&#10;")
+}
+
+/// Escape a string for an XML attribute value.
+pub fn xml_esc_attr(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+/// Escape a string for a JSON string literal (quotes, backslash, control chars).
+pub fn json_esc(s: str) -> str {
+    let out: str = ""
+    for ch in s.chars() {
+        if ch == 34 { out.push("\\\"") }
+        else if ch == 92 { out.push("\\\\") }
+        else if ch == 10 { out.push("\\n") }
+        else if ch == 13 { out.push("\\r") }
+        else if ch == 9 { out.push("\\t") }
+        else if ch < 32 {
+            out.push("\\u00")
+            let hi = ch / 16
+            let lo = ch % 16
+            out.push(hex_digit(hi))
+            out.push(hex_digit(lo))
+        } else {
+            out.push(std.text.from_scalar(ch))
+        }
+    }
+    out
+}
+
+fn hex_digit(v: u32) -> str {
+    if v < 10 {
+        let s: str = ""
+        s.push_scalar(48 + v)
+        s
+    } else {
+        let s: str = ""
+        s.push_scalar(87 + v)
+        s
+    }
+}
+
+/// Splice `replacement` into `s` at the byte range [from, to).
+pub fn splice_at(s: str, from: u64, to: u64, replacement: str) -> str {
+    let out: str = s[0..from].clone()
+    out.push(replacement)
+    out.push(s[to..].clone())
+    out
+}
+
+/// Truncate to at most `n` characters (UTF-8 safe).
+pub fn truncate_chars(s: str, n: u64) -> str {
+    if s.len() <= n { return s.clone() }
+    let cut = s.floor_char_boundary(n)
+    s[0..cut].clone()
+}
