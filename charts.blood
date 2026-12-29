@@ -1,0 +1,56 @@
+namespace office_blood.pptx
+
+// Input is a single series with one label per value. Unsupported or
+// incomplete series fall back to the data listing in chart_data.
+fn series_svg(kind: str, name: str, labels: Vec<str>, values: Vec<f64>, lo: f64, hi: f64) -> str {
+    if values.is_empty() || labels.len() != values.len() || kind.is_empty() { return "" }
+    let n = std.u64.to_f64(values.len())
+    let title = office_blood.html_esc(name)
+    let out = "<svg role='img' data-series='${kind}' viewBox='0 0 480 300' width='100%' height='100%'><title>${title}</title><text x='240' y='22' text-anchor='middle'>${title}</text>"
+    let palette: Vec<str> = ["#4472c4","#ed7d31","#a5a5a5","#ffc000","#5b9bd5","#70ad47"]
+    let span = if hi > lo { hi - lo } else { 1.0 }
+    if kind == "pie" {
+        let total: f64 = 0.0
+        for v in values { total += v }
+        if total <= 0.0 || lo < 0.0 || std.f64.is_infinite(total) || n > 12.0 { return "" }
+        let angle: f64 = 0.0
+        for i in 0..values.len() {
+            let v = values[i]
+            let fraction = 100.0 * v / total
+            let color = palette[i % palette.len()].clone()
+            let label = office_blood.html_esc(labels[i])
+            let value = office_blood.xlsx.fe_fmt(v)
+            let y = 56.0 + std.u64.to_f64(i) * 20.0
+            out.push("<circle cx='145' cy='164' r='54' pathLength='100' fill='none' stroke='${color}' stroke-width='108' stroke-dasharray='${fraction} 100' transform='rotate(${angle - 90.0} 145 164)'><title>${label} ${value}</title></circle>")
+            out.push("<rect x='272' y='${y - 10.0}' width='10' height='10' fill='${color}'/><text x='289' y='${y}'>${label}</text><text x='467' y='${y}' text-anchor='end'>${value}</text>")
+            angle += fraction*3.6
+        }
+    } else if kind == "bar" {
+        let zero = 120.0 - lo*300.0/span
+        let step = 244.0/n
+        for i in 0..values.len() {
+            let v = values[i]
+            let y = 37.0 + step*(0.5+std.u64.to_f64(i))
+            let extent = std.f64.abs(v)*300.0/span
+            let x = if v < 0.0 { zero - extent } else { zero }
+            out.push("<text x='105' y='${y+5.0}' text-anchor='end'>${office_blood.html_esc(labels[i])}</text><rect x='${x}' y='${y - step*0.28}' width='${extent}' height='${step*0.56}' fill='#4472c4'/><text x='470' y='${y+5.0}' text-anchor='end'>${office_blood.xlsx.fe_fmt(v)}</text>")
+        }
+    } else if kind == "line" {
+        let step = if n > 1.0 { 380.0/(n-1.0) } else { 0.0 }
+        let points: str = ""
+        let dots: str = ""
+        for i in 0..values.len() {
+            let v = values[i]
+            let x = if n == 1.0 { 240.0 } else { 50.0 + std.u64.to_f64(i)*step }
+            let y = 244.0 - (v - lo)*188.0/span
+            points.push("${x},${y} ")
+            let label = office_blood.html_esc(labels[i])
+            dots.push("<circle cx='${x}' cy='${y}' r='4' fill='#4472c4'><title>${label} ${office_blood.xlsx.fe_fmt(v)}</title></circle>")
+            if n <= 8.0 { dots.push("<text x='${x}' y='${y - 10.0}' text-anchor='middle'>${office_blood.xlsx.fe_fmt(v)}</text>") }
+            if i % (values.len()/8+1) == 0 { dots.push("<text x='${x}' y='276' text-anchor='middle'>${label}</text>") }
+        }
+        out.push("<path d='M40 44V244H446' stroke='#999' fill='none'/><polyline points='${points}' stroke='#4472c4' fill='none' stroke-width='3'/>${dots}")
+    } else { return "" }
+    out.push("</svg>")
+    out
+}

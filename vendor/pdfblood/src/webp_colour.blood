@@ -1,0 +1,95 @@
+// Lossy WebP: from brightness and two colours at half the size to red, green and blue.
+namespace pdfblood.webp
+
+/// Red, green and blue from video levels (ITU-R BT.601): brightness from 16 to 235, colours around 128. The factors are 255/219 and the
+/// four of the standard, with 14 bits behind the point; two steps of rounding make them what every reader of WebP shows.
+@inline(always)
+@overflow(wrap)
+priv fn put_color(y: u8, u: u32, v: u32, mut out: [u8], at: u64) {
+    let light = (y.to_i32() * 19077 >> 8)
+    out[at] = byte(light + (v.to_i32() * 26149 >> 8) - 14234 >> 6)
+    out[at + 1] = byte(light - (u.to_i32() * 6419 >> 8) - (v.to_i32() * 13320 >> 8) + 8708 >> 6)
+    out[at + 2] = byte(light + (u.to_i32() * 33050 >> 8) - 17685 >> 6)
+}
+
+/// The colours of a picture of `w` by `rows` places.
+pub fn Planes.colors(p: Planes, w: u64, rows: u64, h: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(3 * w * rows, 0)
+    for y in 0..rows {
+        // a place lies nearer to one row of colours than to the other; at the upper and the lower side there is only one
+        let near = y / 2
+        let far = if y & 1 == 1 { std.num.min(near + 1, (h + 1) / 2 - 1) } else if y == 0 { 0 } else { near - 1 }
+        color_row(p, w, y, near * p.stride / 2, far * p.stride / 2, mut out)
+    }
+    out
+}
+
+/// A row: the first place and the last ones by themselves, all between them 32 at a time.
+@overflow(wrap)
+priv fn color_row(p: Planes, w: u64, y: u64, near: u64, far: u64, mut out: [u8]) {
+    let last = (w + 1) / 2 - 1
+    let x: u64 = 0
+    let row = y * p.stride
+    while x < w {
+        while x & 1 == 1 && x + 33 < w {
+            color_32(p, row + x, near + x / 2, far + x / 2, mut out, 3 * (y * w + x))
+            x += 32
+        }
+        let a = x / 2
+        // the same from side to side
+        let b = if x & 1 == 1 { std.num.min(a + 1, last) } else if x == 0 { 0 } else { a - 1 }
+        let u = 9 * p.u[near + a].to_u32() + 3 * p.u[near + b].to_u32() + 3 * p.u[far + a].to_u32() + p.u[far + b].to_u32() + 8 >> 4
+        let v = 9 * p.v[near + a].to_u32() + 3 * p.v[near + b].to_u32() + 3 * p.v[far + a].to_u32() + p.v[far + b].to_u32() + 8 >> 4
+        put_color(p.y[row + x], u, v, mut out, 3 * (y * w + x))
+        x += 1
+    }
+}
+
+@inline(always)
+priv fn wide(d: Vec<u8>, at: u64) -> simd<i16, 16> {
+    std.simd.i16x16.widen_u8(std.simd.u8x16.load_slice(d.view_of(), at))
+}
+
+/// 32 places, of which the first is an odd one: every other place lies between the same two columns of colours.
+@inline(never)
+@overflow(wrap)
+priv fn color_32(p: Planes, light: u64, near: u64, far: u64, mut out: [u8], to: u64) {
+    let u0 = wide(p.u, near) * 3 + wide(p.u, far)
+    let u1 = wide(p.u, near + 1) * 3 + wide(p.u, far + 1)
+    let v0 = wide(p.v, near) * 3 + wide(p.v, far)
+    let v1 = wide(p.v, near + 1) * 3 + wide(p.v, far + 1)
+    let y = std.simd.i16x16.load(p.y.view_of(), light)
+    // for the odd places and the even ones red with green above it, and then blue
+    let parts: [u8; 128] = [0u8; 128]
+    pack(y & 255, u0 * 3 + u1 + 8 >> 4, v0 * 3 + v1 + 8 >> 4, mut parts, 0)
+    pack(y >> 8 & 255, u1 * 3 + u0 + 8 >> 4, v1 * 3 + v0 + 8 >> 4, mut parts, 64)
+    for i in 0u64..16 {
+        // eight bytes for the six of two places: the next two write over the rest
+        let v = part_of_two(parts, 2 * i) | part_of_two(parts, 64 + 2 * i) << 24
+        std.bytes.store_u64_le_slice(mut out, to + 6 * i, v)
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn part_of_two(parts: [u8; 128], at: u64) -> u64 {
+    std.bytes.load_u16_le(parts, at).to_u64() | std.bytes.load_u16_le(parts, at + 32).to_u64() << 16
+}
+
+/// As `put_color`, with factors taken apart so that nothing leaves 16 bits: 19077 is 74 times 256 and 133.
+@inline(always)
+@overflow(wrap)
+priv fn pack(y: simd<i16, 16>, u: simd<i16, 16>, v: simd<i16, 16>, mut out: [u8; 128], at: u64) {
+    let light = y * 74 + (y * 133 >> 8 & 255)
+    let red = light - 14234 + v * 102 + (v * 37 >> 8 & 255)
+    let green = light + 8708 - u * 25 - (u * 19 >> 8 & 255) - v * 52 - (v >> 5)
+    // this one can pass the largest number, which is far beyond the brightest blue
+    let blue = std.simd.i16x16.sat_add(light - 17685 + u * 64, u * 65 + (u * 26 >> 8 & 255))
+    std.simd.i16x16.store(cut(red >> 6) | cut(green >> 6) << 8, mut out, at)
+    std.simd.i16x16.store(cut(blue >> 6), mut out, at + 32)
+}
+
+@inline(always)
+priv fn cut(v: simd<i16, 16>) -> simd<i16, 16> {
+    std.simd.i16x16.min(std.simd.i16x16.max(v, std.simd.i16x16.splat(0)), std.simd.i16x16.splat(255))
+}

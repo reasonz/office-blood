@@ -1,0 +1,236 @@
+// WebP (RFC 9649): the file around a picture, lossy or lossless, with its opacity. Of a moving picture the first frame, which is what
+// stands on paper.
+namespace pdfblood.webp
+
+pub struct Head {
+    width: u32
+    height: u32
+    /// Where in the file the frame begins on the whole picture, and its size.
+    left: u32 = 0
+    top: u32 = 0
+    frame_width: u32
+    frame_height: u32
+    /// The stream of the pixels, and that of their opacity; empty for none.
+    from: u64
+    to: u64
+    lossless: bool
+    alpha_from: u64 = 0
+    alpha_to: u64 = 0
+}
+
+pub struct Picture {
+    width: u32
+    height: u32
+    /// Red, green and blue of each place.
+    colors: Vec<u8>
+    /// The opacity of each place; empty when all are opaque.
+    alpha: Vec<u8> = []
+    /// Something of it could not be read; it stays clear.
+    partial: bool = false
+}
+
+priv fn three(d: [u8], at: u64) -> u32 {
+    d[at].to_u32() | d[at + 1].to_u32() << 8 | d[at + 2].to_u32() << 16
+}
+
+/// Looks for the streams of the first frame. `h` holds what the chunks around these have said.
+priv fn find_streams(d: [u8], from: u64, to: u64, mut h: Head) -> bool {
+    let at = from
+    while at + 8 <= to {
+        let name = d[at..at + 4]
+        let size = std.bytes.load_u32_le(d, at + 4).to_u64()
+        let start = at + 8
+        let end = std.num.min(start + size, to)
+        if std.bytes.eq(name, b"VP8 ") || std.bytes.eq(name, b"VP8L") {
+            h.lossless = d[at + 3] == 'L'
+            h.from = start
+            // a size that is damaged does no harm: a stream knows itself where it ends
+            h.to = to
+            let own = if h.lossless { lossless_size(d[start..to]) } else { lossy_size(d[start..to]) }
+            let .Some(s) = own else { return false }
+            if h.frame_width != 0 && (s.0 != h.frame_width || s.1 != h.frame_height) {
+                return false
+            }
+            h.frame_width = s.0
+            h.frame_height = s.1
+            return true
+        }
+        if std.bytes.eq(name, b"ALPH") {
+            h.alpha_from = start
+            h.alpha_to = end
+        }
+        if std.bytes.eq(name, b"ANMF") && end - start >= 16 {
+            h.left = 2 * three(d, start)
+            h.top = 2 * three(d, start + 3)
+            h.frame_width = three(d, start + 6) + 1
+            h.frame_height = three(d, start + 9) + 1
+            return h.width >= h.left + h.frame_width && h.height >= h.top + h.frame_height && find_streams(d, start + 16, end, mut h)
+        }
+        if std.bytes.eq(name, b"VP8X") && end - start >= 10 {
+            h.width = three(d, start + 4) + 1
+            h.height = three(d, start + 7) + 1
+        }
+        // chunks begin at even places
+        at = start + size + (size & 1)
+    }
+    false
+}
+
+pub fn read_head(d: [u8]) -> Option<Head> {
+    if d.len() < 20 || !std.bytes.eq(d[0..4], b"RIFF") || !std.bytes.eq(d[8..12], b"WEBP") {
+        return .None
+    }
+    let h = Head { width: 0, height: 0, frame_width: 0, frame_height: 0, from: 0, to: 0, lossless: false }
+    // the size in front may say that something that is no picture follows
+    let to = std.num.min(d.len(), 8 + std.num.max(12, std.bytes.load_u32_le(d, 4).to_u64()))
+    if !find_streams(d, 12, to, mut h) {
+        return .None
+    }
+    if h.width == 0 {
+        h.width = h.frame_width
+        h.height = h.frame_height
+    }
+    if h.left + h.frame_width > h.width || h.top + h.frame_height > h.height {
+        return .None
+    }
+    .Some(h)
+}
+
+pub fn read(d: [u8], h: Head) -> Option<Picture> {
+    let w = h.frame_width.to_u64()
+    let tall = h.frame_height.to_u64()
+    let stream = d[h.from..h.to]
+    let p = Picture { width: h.width, height: h.height, colors: [] }
+    let rows: u64 = 0
+    if h.lossless {
+        let v = read_lossless(stream[5..], w, tall)?
+        rows = v.rows
+        if v.colors.len() > 0 {
+            p.colors = v.colors
+        } else {
+            split(v.list.view_of(), mut p)
+        }
+    } else {
+        let v = read_lossy(stream, w, tall)?
+        rows = v.rows
+        p.colors = v.colors(w, rows, tall)
+        if h.alpha_to > h.alpha_from {
+            let some = read_alpha(d[h.alpha_from..h.alpha_to], w, tall, mut p.alpha)
+            p.partial = some < tall
+            rows = std.num.min(rows, some)
+        }
+    }
+    p.partial = rows < tall
+    if p.partial && p.alpha.len() == 0 {
+        p.alpha = Vec.filled(w * rows, 255)
+    }
+    if p.partial || h.frame_width != h.width || h.frame_height != h.height {
+        put_in_place(h, rows, mut p)
+    }
+    .Some(p)
+}
+
+/// Reads the opacity of a lossy picture (2.7.1.2), and returns how many of its rows there are.
+@overflow(wrap)
+priv fn read_alpha(d: [u8], w: u64, h: u64, mut out: Vec<u8>) -> u64 {
+    let way = d[0] >> 2 & 3
+    let rows = h
+    match d[0] & 3 {
+        0 => {
+            rows = std.num.min(h, (d.len() - 1) / w)
+            out = d[1..1 + rows * w].to_vec()
+        }
+        1 => {
+            let .Some(v) = read_lossless(d[1..], w, h) else { return 0 }
+            rows = v.rows
+            // the opacity is in green
+            if v.colors.len() > 0 {
+                out = Vec.with_capacity(v.colors.len() / 3)
+                for i in 0..v.colors.len() / 3 {
+                    out.push(v.colors[3 * i + 1])
+                }
+            } else {
+                out = Vec.with_capacity(v.list.len())
+                for c in v.list {
+                    out.push((c >> 8 & 255).to_u8())
+                }
+            }
+        }
+        _ => return 0
+    }
+    if way == 0 {
+        return rows
+    }
+    // each was written as the difference to the one before, the one above, or the slope of both
+    for y in 0..rows {
+        for x in 0..w {
+            let i = y * w + x
+            let guess: u8 = 0
+            if x == 0 {
+                guess = if y == 0 { 0 } else { out[i - w] }
+            } else if y == 0 || way == 1 {
+                guess = out[i - 1]
+            } else if way == 2 {
+                guess = out[i - w]
+            } else {
+                guess = byte(out[i - 1].to_i32() + out[i - w].to_i32() - out[i - w - 1].to_i32())
+            }
+            out[i] = std.u8.wrapping_add(out[i], guess)
+        }
+    }
+    rows
+}
+
+/// Colours and opacity each on their own.
+priv fn split(list: [u32], mut p: Picture) {
+    p.colors = Vec.filled(3 * list.len(), 0)
+    if split_colors(list, mut p.colors) != 0xff {
+        p.alpha = Vec.with_capacity(list.len())
+        for c in list {
+            p.alpha.push((c >> 24).to_u8())
+        }
+    }
+}
+
+/// Returns the bits that the opacity of all pixels has.
+@overflow(wrap)
+priv fn split_colors(list: [u32], mut out: [u8]) -> u32 {
+    let seen: u32 = 0xff
+    let k: u64 = 0
+    // four bytes for three: the next pixel writes over the last one
+    let end = list.len() - std.num.min(list.len(), 1)
+    for c in list[0..end] {
+        seen &= c >> 24
+        std.bytes.store_u32_le_slice(mut out, k, c >> 16 & 255 | c & 0xff00 | (c & 255) << 16)
+        k += 3
+    }
+    for c in list[end..] {
+        seen &= c >> 24
+        out[k] = (c >> 16 & 255).to_u8()
+        out[k + 1] = (c >> 8 & 255).to_u8()
+        out[k + 2] = (c & 255).to_u8()
+    }
+    seen
+}
+
+/// Makes the whole picture from `rows` rows of a frame that is a part of it; all else is clear.
+priv fn put_in_place(h: Head, rows: u64, mut p: Picture) {
+    let w = h.frame_width.to_u64()
+    let width = h.width.to_u64()
+    let places = width * h.height.to_u64()
+    let colors: Vec<u8> = Vec.filled(3 * places, 0)
+    let alpha: Vec<u8> = Vec.filled(places, 0)
+    for y in 0..rows {
+        let to = (h.top.to_u64() + y) * width + h.left.to_u64()
+        colors.copy_from_slice(3 * to, p.colors.view_of(), 3 * y * w, 3 * w)
+        if p.alpha.len() > 0 {
+            alpha.copy_from_slice(to, p.alpha.view_of(), y * w, w)
+        } else {
+            for x in to..to + w {
+                alpha[x] = 255
+            }
+        }
+    }
+    p.colors = move colors
+    p.alpha = move alpha
+}

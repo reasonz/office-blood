@@ -17,7 +17,8 @@ fn safe_color(raw: str) -> str {
 fn builtin(id: str) -> str {
     match id {
         "1" => "0", "2" => "0.00", "3" => "#,##0", "4" => "#,##0.00",
-        "9" => "0%", "10" => "0.00%", "14" => "mm-dd-yy", "20" => "hh:mm",
+        "9" => "0%", "10" => "0.00%", "14" => "mm/dd/yy", "15" => "d-mmm-yy", "16" => "d-mmm", "17" => "mmm-yy",
+        "18" => "h:mm AM/PM", "19" => "h:mm:ss AM/PM", "46" => "[h]:mm:ss", "20" => "hh:mm",
         "21" => "hh:mm:ss", "22" => "yyyy-mm-dd hh:mm", _ => "",
     }
 }
@@ -35,6 +36,10 @@ fn read_styles(data: [u8], epoch: bool) -> BookStyles fails { xml.Error } {
     let formats: Map<str,str> = Map.new()
     let fonts: Vec<str> = []
     let fills: Vec<str> = []
+    let borders: Vec<str> = []
+    let side: str = ""
+    let line: str = ""
+    let ink: str = ""
     let xfs: Vec<Display> = []
     let dxfs: Vec<str> = []
     let section: str = ""
@@ -50,12 +55,31 @@ fn read_styles(data: [u8], epoch: bool) -> BookStyles fails { xml.Error } {
                         formats.insert(office_blood.attr_str(token.attr(b,"numFmtId"),b),office_blood.attr_str(token.attr(b,"formatCode"),b))
                     } else if token.named(b,"fonts") { section = "fonts" }
                     else if token.named(b,"fills") { section = "fills" }
+                    else if token.named(b,"borders") { section = "borders" }
+                    else if section == "borders" {
+                        for edge in ["left","right","top","bottom"] {
+                            if token.named(b,edge) {
+                                side = edge.clone()
+                                ink = "#333333"
+                                let style = office_blood.attr_str(token.attr(b,"style"),b)
+                                line = match style {
+                                    "thin" | "hair" => "1px solid", "medium" => "2px solid", "thick" => "3px solid",
+                                    "double" => "3px double", "dotted" => "1px dotted", "dashed" | "dashDot" => "1px dashed", _ => "",
+                                }
+                            }
+                        }
+                        if token.named(b,"color") {
+                            let v = safe_color(office_blood.attr_str(token.attr(b,"rgb"),b))
+                            if !v.is_empty() { ink = "#${v}" }
+                        }
+                    }
                     else if token.named(b,"dxfs") { section = "dxfs" }
                     else if token.named(b,"cellXfs") { section = "xfs" }
                     else if section == "xfs" && token.named(b,"xf") {
                         let id = office_blood.attr_str(token.attr(b,"numFmtId"),b)
                         fmt = formats.lookup(id) ?? builtin(id)
                         css = fonts.get_cloned(office_blood.attr_num(token.attr(b,"fontId"),b)) ?? ""
+                        css.push(borders.get_cloned(office_blood.attr_num(token.attr(b,"borderId"),b)) ?? "")
                         css.push(fills.get_cloned(office_blood.attr_num(token.attr(b,"fillId"),b)) ?? "")
                     } else if token.named(b,"alignment") {
                         let h = office_blood.attr_str(token.attr(b,"horizontal"),b)
@@ -75,7 +99,13 @@ fn read_styles(data: [u8], epoch: bool) -> BookStyles fails { xml.Error } {
                     }
                 }
                 if k is .EndTag | .EmptyTag {
-                    if section == "fonts" && token.named(b,"font") { fonts.push(css.clone()); css = "" }
+                    if section == "borders" && !side.is_empty() && token.named(b,side) {
+                        if !line.is_empty() { css.push("border-${side}:${line} ${ink};") }
+                        side = ""
+                    }
+                    if section == "borders" && token.named(b,"border") { borders.push(css.clone()); css = "" }
+                    else if token.named(b,"borders") { section = ""; css = "" }
+                    else if section == "fonts" && token.named(b,"font") { fonts.push(css.clone()); css = "" }
                     else if section == "fills" && token.named(b,"fill") { fills.push(css.clone()); css = "" }
                     else if section == "dxfs" && token.named(b,"dxf") { dxfs.push(css.clone()); css = "" }
                     else if section == "xfs" && token.named(b,"xf") { xfs.push(Display { fmt: fmt.clone(), css: css.clone() }); css = "" }
@@ -94,9 +124,14 @@ fn date_display(v: f64, fmt: str, epoch: bool) -> str {
     if v < 0.0 || v > 2958465.0 { return fe_fmt(v) }
     let serial = std.f64.floor(v).to_u64()
     let secs = std.f64.round((v - std.f64.floor(v)) * 86400.0).to_u64() % 86400
-    let time = "${two(secs / 3600)}:${two(secs / 60 % 60)}"
+    let hour = secs / 3600
+    let clock = if fmt.contains("AM/PM") { (hour + 11) % 12 + 1 } else { hour }
+    let hh = if fmt.starts_with("[h]") { "${std.f64.round(v * 86400.0).to_u64() / 3600}" }
+        else if fmt.starts_with("h:") || fmt.contains(" h:") { "${clock}" } else { two(clock) }
+    let time = "${hh}:${two(secs / 60 % 60)}"
     if fmt.contains("ss") { time.push(":${two(secs % 60)}") }
-    if !fmt.contains("yy") { return time }
+    if fmt.contains("AM/PM") { time.push(if hour >= 12 { " PM" } else { " AM" }) }
+    if !fmt.contains("yy") && !fmt.contains("d") { return time }
     let days = serial + (if epoch { 1462 } else { 0 })
     // Excel's 1900 calendar includes a fictitious leap day.
     let date: str = "1900-02-29"
@@ -112,7 +147,25 @@ fn date_display(v: f64, fmt: str, epoch: bool) -> str {
         let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
         date = "${year}-${two(month)}-${two(day)}"
     }
-    if fmt == "mm-dd-yy" { return "${date[5..]}-${date[2..4]}" }
+    let yy = date[2..4].clone()
+    let mm = date[5..7].clone()
+    let dd = date[8..].clone()
+    let m = std.num.parse_u64(mm) ?? 1
+    let d = std.num.parse_u64(dd) ?? 1
+    let months: Vec<str> = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+    let mon = months.get_cloned(m - 1) ?? ""
+    if fmt == "d-mmm-yy" { return "${d}-${mon}-${yy}" }
+    if fmt == "d-mmm" { return "${d}-${mon}" }
+    if fmt == "mmm-yy" { return "${mon}-${yy}" }
+    if fmt == "mm-dd-yy" { return "${mm}-${dd}-${yy}" }
+    if fmt == "mm/dd/yy" { return "${mm}/${dd}/${yy}" }
+    if fmt == "dd-mm-yy" { return "${dd}-${mm}-${yy}" }
+    if fmt == "dd/mm/yy" { return "${dd}/${mm}/${yy}" }
+    if fmt == "d/m/yy" { return "${d}/${m}/${yy}" }
+    if fmt == "m/d/yy" { return "${m}/${d}/${yy}" }
+    if fmt == "yy/mm/dd" { return "${yy}/${mm}/${dd}" }
+    if fmt == "dd/mm/yyyy" { return "${dd}/${mm}/${date[..4]}" }
+    if fmt == "dd-mm-yyyy" { return "${dd}-${mm}-${date[..4]}" }
     if fmt == "yyyy/mm/dd" { return date.replace("-", "/") }
     if fmt.contains("h") { date.push(" ${time}") }
     date
@@ -124,12 +177,14 @@ fn display_number(raw: str, code: str, epoch: bool) -> str {
     if parsed is .None { return raw.clone() }
     let v = parsed ?? 0.0
     if std.f64.is_nan(v) || std.f64.is_infinite(v) { return raw.clone() }
-    let fmt = code.replace("\"","")
+    let fmt = code.replace("\"","").replace("\\","").replace(";@","")
+    let formats: Vec<str> = ["mm/dd/yy","d-mmm-yy","d-mmm","mmm-yy","dd-mm-yy","dd/mm/yy","dd/mm/yyyy","dd-mm-yyyy","yy/mm/dd","d/m/yy","m/d/yy","h:mm","h:mm:ss","h:mm AM/PM","h:mm:ss AM/PM","[h]:mm:ss"]
+    for f in formats { if fmt == f { return date_display(v,fmt,epoch) } }
     if fmt == "yyyy-mm-dd" || fmt == "yyyy/mm/dd" || fmt == "mm-dd-yy" || fmt == "hh:mm" || fmt == "hh:mm:ss" || fmt == "yyyy-mm-dd hh:mm" || fmt == "yyyy-mm-dd h:mm:ss" {
         return date_display(v,fmt,epoch)
     }
-    let prefix = if fmt.contains("$") { "$" } else if fmt.contains("¥") { "¥" } else if fmt.contains("€") { "€" } else { "" }
-    let pattern = fmt.replace("$","").replace("¥","").replace("€","").replace("%","").replace("#,##","")
+    let prefix = if fmt.contains("$") { "$" } else if fmt.contains("¥") { "¥" } else if fmt.contains("€") { "€" } else if fmt.contains("£") { "£" } else { "" }
+    let pattern = fmt.replace("$","").replace("¥","").replace("€","").replace("£","").replace("%","").replace("#,##","")
     if pattern != "0" && pattern != "0.00" && pattern != "0.0" && pattern != "0.000" { return raw.clone() }
     let decimals = if pattern == "0" { 0 } else { pattern.len() - 2 }
     let factor: u64 = 1
@@ -217,23 +272,29 @@ fn conditional(cell: Cell, row: u64, col: u64, checks: Vec<Rule>) -> str {
 }
 
 pub fn workbook_html(sheets: Vec<Sheet>, a: zip.Archive, opts: zip.Options) -> str fails { xml.Error, zip.Error } {
-    if a.find("xl/styles.xml") is .None { return to_html(sheets) }
     let wb = a.bytes("xl/workbook.xml",opts)?
+    let refs = parse_workbook(wb.view_of())?
     let text = std.text.from_utf8(wb) ?? ""
     let epoch = text.contains("date1904=\"1\"") || text.contains("date1904=\"true\"")
-    let st = a.bytes("xl/styles.xml",opts)?
-    let styles = read_styles(st.view_of(),epoch)?
+    let styles = if a.find("xl/styles.xml") is .Some(_) {
+        let st = a.bytes("xl/styles.xml",opts)?
+        read_styles(st.view_of(),epoch)?
+    } else { BookStyles { xfs: [], dxfs: [], epoch: epoch } }
     let checks: Vec<Vec<Rule>> = []
     let paths = sheet_paths(a,opts)?
-    if !styles.dxfs.is_empty() {
-        for path in paths {
+    let drawings: Vec<str> = []
+    let visible: Vec<Sheet> = []
+    for i in 0..sheets.len() {
+        if i < refs.len() && refs[i].hidden { continue }
+        visible.push(sheets[i].clone())
+        let path = paths.get_cloned(i) ?? ""
+        if !styles.dxfs.is_empty() {
             let ws = a.bytes(path,opts)?
             checks.push(rules(ws.view_of(),styles.dxfs)?)
         }
+        drawings.push(drawing_html(a,opts,path,sheets)?)
     }
-    let drawings: Vec<str> = []
-    for path in paths { drawings.push(drawing_html(a,opts,path,sheets)?) }
-    styled_html(sheets, styles, checks, drawings)
+    styled_html(visible, styles, checks, drawings)
 }
 
 test "Excel calendar boundaries and numeric presentation" {

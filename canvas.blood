@@ -50,13 +50,19 @@ pub fn chart_data(data: [u8], sheets: Vec<office_blood.xlsx.Sheet>) -> str fails
     let cat_ref: str = ""
     let val_ref: str = ""
     let name_ref: str = ""
+    let chart_kind: str = ""
     let column = false
     loop {
         match s.next()? {
             .Token { token } => {
                 let b = s.buffer()
                 if token.kind is .StartTag | .EmptyTag {
-                    if token.named(b,"barDir") { column = office_blood.attr_str(token.attr(b,"val"),b) == "col" }
+                    if token.named(b,"lineChart") { chart_kind = "line"; column = false }
+                    if token.named(b,"pieChart") { chart_kind = "pie"; column = false }
+                    if token.named(b,"barDir") {
+                        column = office_blood.attr_str(token.attr(b,"val"),b) == "col"
+                        chart_kind = if column { "" } else { "bar" }
+                    }
                     if token.named(b,"ser") { in_series = true; cat_ref = ""; val_ref = ""; name_ref = ""; name = ""; labels = []; values = [] }
                     if in_series {
                         if token.named(b,"cat") { part = "labels" }
@@ -104,6 +110,8 @@ pub fn chart_data(data: [u8], sheets: Vec<office_blood.xlsx.Sheet>) -> str fails
                             if v > peak { peak = v }
                             if v < low { low = v }
                         }
+                        let graphic = series_svg(chart_kind,name,labels,values,low,peak)
+                        if !graphic.is_empty() { out.push(graphic); continue }
                         if !column || labels.len() != values.len() {
                             out.push("<div>${office_blood.html_esc(name)}")
                             for j in 0..values.len() {
@@ -155,7 +163,7 @@ fn slide_media(a: zip.Archive, opts: zip.Options, path: str) -> Map<str,str> fai
                     let typ = office_blood.attr_str(token.attr(b,"Type"),b)
                     if typ.ends_with("/image") {
                         let url = office_blood.media_url(a,opts,"ppt",target)?
-                        if !url.is_empty() { out.insert(id,"<img alt='' src='${url}' style='width:100%;height:100%'>") }
+                        if !url.is_empty() { out.insert("url:${id}",url.clone()); out.insert(id,"<img alt='' src='${url}' style='width:100%;height:100%'>") }
                     } else if typ.ends_with("/chart") && target.starts_with("../charts/") && !target[3..].contains("..") {
                         let cp = "ppt/${target[3..]}"
                         if a.find(cp) is .Some(_) {
@@ -181,8 +189,19 @@ fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str
     s.finish()
     let objects: str = ""
     let active = false
-    let x: u64 = 0
-    let y: u64 = 0
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let view = Viewport { x: 0.0,y: 0.0,w: w.to_f64(),h: h.to_f64() }
+    let stack: Vec<Viewport> = []
+    let grouping = false
+    let group = Viewport { x: 0.0,y: 0.0,w: 0.0,h: 0.0 }
+    let child = group
+    let transform: str = ""
+    let bg: str = ""
+    let in_background = false
+    let stops: str = ""
+    let in_gradient = false
+    let in_group_props = false
     let cx: u64 = 0
     let cy: u64 = 0
     let ti: u64 = 0
@@ -205,11 +224,83 @@ fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str
             .Token { token } => {
                 let b = s.buffer()
                 let k = token.kind
+                if k is .StartTag && token.named(b,"bg") { in_background = true; continue }
+                if in_background {
+                    if k is .StartTag || k is .EmptyTag {
+                        if token.named(b,"gradFill") { in_gradient = true; stops = "" }
+                        if token.named(b,"blip") {
+                            let id = office_blood.attr_str(token.attr(b,"embed"),b)
+                            let url = media.lookup("url:${id}") ?? ""
+                            if !url.is_empty() { bg = "background-image:url(${url});background-size:cover;" }
+                        } else if token.named(b,"tile") { bg.push("background-size:auto;background-repeat:repeat;") }
+                        else if token.named(b,"srgbClr") || token.named(b,"schemeClr") {
+                            let v = office_blood.attr_str(token.attr(b,"val"),b)
+                            let color = if token.named(b,"schemeClr") { colors.lookup(v) ?? "" } else { v.clone() }
+                            if office_blood.docx.rgb(color) {
+                                if in_gradient {
+                                    if !stops.is_empty() { stops.push(",") }
+                                    stops.push("#${color}")
+                                } else { bg = "background-color:#${color};" }
+                            }
+                        }
+                    } else if k is .EndTag {
+                        if token.named(b,"gradFill") {
+                            if stops.contains(",") { bg = "background-image:linear-gradient(${stops});" }
+                            in_gradient = false
+                        }
+                        if token.named(b,"bg") { in_background = false }
+                    }
+                    continue
+                }
+                if k is .StartTag && token.named(b,"grpSp") {
+                    group = Viewport { x:0.0,y:0.0,w:0.0,h:0.0 }
+                    child = group
+                    grouping = true
+                    transform = ""
+                    continue
+                }
+                if k is .EndTag && token.named(b,"grpSp") {
+                    if !stack.is_empty() {
+                        view = stack.pop() ?? view
+                        objects.push("</div>")
+                    }
+                    continue
+                }
+                if (k is .StartTag | .EmptyTag) && token.named(b,"xfrm") {
+                    let degrees = scalar(token.attr(b,"rot"),b)/60000.0
+                    let flip_x = office_blood.attr_str(token.attr(b,"flipH"),b)
+                    let flip_y = office_blood.attr_str(token.attr(b,"flipV"),b)
+                    let fx: i64 = if flip_x == "1" || flip_x == "true" { -1 } else { 1 }
+                    let fy: i64 = if flip_y == "1" || flip_y == "true" { -1 } else { 1 }
+                    if degrees != 0.0 || fx < 0 || fy < 0 {
+                        transform = "transform:rotate(${degrees}deg) scale(${fx},${fy});"
+                    }
+                }
+                if grouping {
+                    if token.named(b,"grpSpPr") && k is .StartTag { in_group_props = true }
+                    if in_group_props && (k is .StartTag | .EmptyTag) {
+                        if token.named(b,"off") { group.x = scalar(token.attr(b,"x"),b); group.y = scalar(token.attr(b,"y"),b) }
+                        if token.named(b,"ext") && token.attr(b,"cx") is .Some(_) { group.w = scalar(token.attr(b,"cx"),b); group.h = scalar(token.attr(b,"cy"),b) }
+                        if token.named(b,"chOff") { child.x = scalar(token.attr(b,"x"),b); child.y = scalar(token.attr(b,"y"),b) }
+                        if token.named(b,"chExt") { child.w = scalar(token.attr(b,"cx"),b); child.h = scalar(token.attr(b,"cy"),b) }
+                    }
+                    if token.named(b,"grpSpPr") && (k is .EndTag | .EmptyTag) {
+                        stack.push(view)
+                        if group.w > 0.0 && group.h > 0.0 && child.w > 0.0 && child.h > 0.0 {
+                            let box = frame(group.x,group.y,group.w,group.h,view)
+                            objects.push("<div class='group' style='position:absolute;${box}${transform}'>")
+                            view = child
+                        } else { objects.push("<div>") }
+                        grouping = false
+                        in_group_props = false
+                    }
+                    continue
+                }
                 let shape = token.named(b,"sp") || token.named(b,"pic") || token.named(b,"graphicFrame")
                 if k is .StartTag | .EmptyTag {
                     if shape && k is .StartTag {
                         active = true
-                        x = 0; y = 0; cx = 0; cy = 0
+                        x = 0.0; y = 0.0; cx = 0; cy = 0; transform = ""
                         content = ""; geometry = ""; fill = ""; font = ""; align = ""
                         placeholder = ""; run_style = ""; title = false; in_props = false; in_line = false; in_fill = false
                     }
@@ -238,13 +329,17 @@ fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str
                         title = typ == "title" || typ == "ctrTitle"
                         if typ == "ctrTitle" || typ == "subTitle" { align = "text-align:center;" }
                     } else if token.named(b,"off") {
-                        x = office_blood.attr_num(token.attr(b,"x"),b)
-                        y = office_blood.attr_num(token.attr(b,"y"),b)
+                        x = scalar(token.attr(b,"x"),b)
+                        y = scalar(token.attr(b,"y"),b)
                     } else if token.named(b,"ext") && token.attr(b,"cx") is .Some(_) {
                         cx = office_blood.attr_num(token.attr(b,"cx"),b)
                         cy = office_blood.attr_num(token.attr(b,"cy"),b)
                     } else if token.named(b,"prstGeom") { geometry = office_blood.attr_str(token.attr(b,"prst"),b) }
                     else if token.named(b,"blip") { content.push(media.lookup(office_blood.attr_str(token.attr(b,"embed"),b)) ?? "") }
+                    else if token.named(b,"srcRect") && content.starts_with("<img") {
+                        let css = crop(scalar(token.attr(b,"l"),b),scalar(token.attr(b,"t"),b),scalar(token.attr(b,"r"),b),scalar(token.attr(b,"b"),b))
+                        if !css.is_empty() { content = content.replace("width:100%;height:100%",css) }
+                    }
                     else if token.named(b,"chart") { content.push(media.lookup(office_blood.attr_str(token.attr(b,"id"),b)) ?? "") }
                     else if token.named(b,"spPr") { in_props = k is .StartTag }
                     else if token.named(b,"solidFill") { in_fill = k is .StartTag }
@@ -285,28 +380,28 @@ fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str
                         if content.is_empty() && fill.is_empty() { continue }
                         if (cx == 0 || cy == 0) && !placeholder.is_empty() {
                             if boxes.lookup(placeholder) is .Some(rect) {
-                                x = rect.x; y = rect.y; cx = rect.w; cy = rect.h
+                                x = rect.x.to_f64(); y = rect.y.to_f64(); cx = rect.w; cy = rect.h
                             }
                         }
                         if cx == 0 || cy == 0 {
-                            x = w / 20; cx = w - w / 10
-                            y = if title { h / 20 } else { h / 4 }
+                            x = w.to_f64() / 20.0; cx = w - w / 10
+                            y = if title { h.to_f64() / 20.0 } else { h.to_f64() / 4.0 }
                             cy = if title { h / 7 } else { h / 2 }
                         } else { positioned = true }
                         if title { font = "font-size:4cqw;font-weight:bold;" }
                         if geometry == "ellipse" { fill.push("border-radius:50%;") }
                         if geometry == "roundRect" { fill.push("border-radius:1.5cqw;") }
                         if !fill.is_empty() && align.is_empty() { align = "text-align:center;" }
-                        let box = "left:${percent(x,w)}%;top:${percent(y,h)}%;width:${percent(cx,w)}%;height:${percent(cy,h)}%;"
-                        objects.push("<div class='obj' style='${box}${fill}${font}${align}'><div>${content}</div></div>\n")
+                        let box = frame(x,y,cx.to_f64(),cy.to_f64(),view)
+                        objects.push("<div class='obj' style='${box}${fill}${font}${align}${transform}'><div>${content}</div></div>\n")
                     }
                 }
             },
             .NeedMore | .Eof => break,
         }
     }
-    if !positioned { return "" }
-    "<section class='canvas' style='aspect-ratio:${w}/${h}'>${objects}</section>\n"
+    if !positioned && bg.is_empty() { return "" }
+    "<section class='canvas' style='aspect-ratio:${w}/${h};${bg}'>${objects}</section>\n"
 }
 
 pub fn presentation_html(a: zip.Archive, opts: zip.Options, slides: Vec<Slide>) -> str fails { zip.Error, xml.Error } {
@@ -370,6 +465,7 @@ fn inherit_boxes(data: [u8], mut boxes: Map<str,Box>) fails { xml.Error } {
     let s = xml.Scanner.new()
     s.push(data)
     s.finish()
+    let kind: str = ""
     let key: str = ""
     let x: u64 = 0
     let y: u64 = 0
@@ -380,15 +476,22 @@ fn inherit_boxes(data: [u8], mut boxes: Map<str,Box>) fails { xml.Error } {
                 if token.kind is .StartTag | .EmptyTag {
                     if token.named(b,"sp") { key = ""; x = 0; y = 0 }
                     else if token.named(b,"ph") {
+                        kind = office_blood.attr_str(token.attr(b,"type"),b)
                         key = office_blood.attr_str(token.attr(b,"idx"),b)
                         if key.is_empty() { key = "0" }
+                        if !kind.is_empty() && boxes.lookup(kind) is .Some(rect) {
+                            boxes.insert(key.clone(),rect)
+                        }
                     } else if token.named(b,"off") {
                         x = office_blood.attr_num(token.attr(b,"x"),b)
                         y = office_blood.attr_num(token.attr(b,"y"),b)
                     } else if token.named(b,"ext") && !key.is_empty() {
                         let w = office_blood.attr_num(token.attr(b,"cx"),b)
                         let h = office_blood.attr_num(token.attr(b,"cy"),b)
-                        if w > 0 && h > 0 { boxes.insert(key.clone(),Box { x:x,y:y,w:w,h:h }) }
+                        if w > 0 && h > 0 {
+                            boxes.insert(key.clone(),Box { x:x,y:y,w:w,h:h })
+                            if !kind.is_empty() { boxes.insert(kind.clone(),Box { x:x,y:y,w:w,h:h }) }
+                        }
                     }
                 } else if token.kind is .EndTag && token.named(b,"sp") { key = "" }
             },

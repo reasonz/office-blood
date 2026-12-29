@@ -61,7 +61,7 @@ pub struct PairArg {
     pub second: str,
 }
 
-const READ_SCHEMA: str = r#"{"type":"object","properties":{"file":{"type":"string","description":"Path to a .docx/.xlsx/.pptx file"},"format":{"type":"string","description":"text|markdown|html|tsv (default text)"}},"required":["file"]}"#
+const READ_SCHEMA: str = r#"{"type":"object","properties":{"file":{"type":"string","description":"Path to a .docx/.xlsx/.pptx or .pdf file"},"format":{"type":"string","description":"PDF: markdown (default) or text. Office: text (default), markdown, html or tsv for Excel"}},"required":["file"]}"#
 
 const INFO_SCHEMA: str = r#"{"type":"object","properties":{"file":{"type":"string"}},"required":["file"]}"#
 
@@ -101,9 +101,11 @@ fn add_op_for(file: str) -> str fails { AgentError } {
 pub fn dispatch(name: str, raw: str) -> mcp.Tool.Result needs { std.sys.Fs } fails { AgentError } {
     if name == "read_document" {
         let a = decode_arg<ReadArg>(raw)?
-        let body = try { office_blood.read_doc(a.file, a.format ?? "text")? } catch {
+        let body = try { office_blood.read_doc(a.file, a.format ?? office_blood.default_format(a.file))? } catch {
             std.sys.IoError { .. } => fail .Bad { message: "cannot read file" },
+            office_blood.AppError.PdfError {} => fail .Bad { message: "PDF extraction failed. Check encryption and file integrity." },
             office_blood.AppError.UnknownKind { .. } => fail .Bad { message: "unrecognized file type" },
+            office_blood.AppError.UnknownFormat { .. } => fail .Bad { message: "unsupported format for this file (PDF supports markdown or text)" },
             _ => fail .Bad { message: "read failed" }
         }
         return mcp.Tool.Result.text(body)
@@ -112,6 +114,7 @@ pub fn dispatch(name: str, raw: str) -> mcp.Tool.Result needs { std.sys.Fs } fai
         let a = decode_arg<FileArg>(raw)?
         let body = try { office_blood.info_text(a.file)? } catch {
             std.sys.IoError { .. } => fail .Bad { message: "cannot read file" },
+            office_blood.AppError.PdfError {} => fail .Bad { message: "PDF extraction failed. Check encryption and file integrity." },
             office_blood.AppError.UnknownKind { .. } => fail .Bad { message: "unrecognized file type" },
             _ => fail .Bad { message: "info failed" }
         }
@@ -225,8 +228,8 @@ pub fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     try {
         let catalog = mcp.Catalog.new(
             tools: [
-                mcp.Tool.new("read_document", "Read content from a .docx/.xlsx/.pptx file as text, markdown, html or tsv", mcp.Schema.parse(READ_SCHEMA)?),
-                mcp.Tool.new("document_info", "Show structure info: paragraphs/tables, sheets/formulas, slides", mcp.Schema.parse(INFO_SCHEMA)?),
+                mcp.Tool.new("read_document", "Convert PDF to Markdown (default) or text with PDFBlood, no OCR. Read DOCX/XLSX/PPTX as text, markdown, html or Excel TSV", mcp.Schema.parse(READ_SCHEMA)?),
+                mcp.Tool.new("document_info", "Show structure info: paragraphs/tables, sheets/formulas, slides or PDF metadata", mcp.Schema.parse(INFO_SCHEMA)?),
                 mcp.Tool.new("create_document", "Create a .docx/.xlsx/.pptx from simple text (markdown-ish / TSV / slide lines)", mcp.Schema.parse(CREATE_SCHEMA)?),
                 mcp.Tool.new("list_elements", "List addressable elements with indices (p[i], cells, slides)", mcp.Schema.parse(LIST_SCHEMA)?),
                 mcp.Tool.new("set_element", "Replace element text: target like p[3], B2, slide[0].title, slide[1].body[0]", mcp.Schema.parse(SET_SCHEMA)?),
@@ -240,7 +243,7 @@ pub fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
                 mcp.Tool.new("validate_document", "Structural validation: container integrity, required parts, XML well-formedness, content-type coverage", mcp.Schema.parse(VALIDATE_SCHEMA)?),
             ],
         )?
-        let session = mcp.Session.new(mcp.Session.Config.new("office-blood", "0.1.3"), catalog)?
+        let session = mcp.Session.new(mcp.Session.Config.new("office-blood", "0.1.4"), catalog)?
         let runner = mcp.stdio.Runner.new()
         while runner.next(mut session)? is .Some(event) {
             match move event {

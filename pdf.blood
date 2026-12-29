@@ -1,0 +1,34 @@
+namespace office_blood
+
+pub fn default_format(file: str) -> str {
+    if ext_of(file) == "pdf" { "markdown" } else { "text" }
+}
+
+// Buffer the result until every page has succeeded, including for MCP.
+fn pdf_read(move data: Vec<u8>, command: u8) -> str fails { AppError } {
+    let options = pdfblood.Options { command: command, format: if command == pdfblood.COMMAND_INFO { pdfblood.FORMAT_JSON } else { pdfblood.FORMAT_PLAIN }, rules: pdfblood.Rules.better() }
+    let job = pdfblood.Job { name: "input.pdf", named: false, first: true }
+    let output = std.bytes.Bytes.new()
+    let result = pdfblood.run_document(move data, options, .None, job) { move chunk =>
+        output.push_bytes(chunk.out.view_of())
+        true
+    }
+    if result.status != 0 || result.again { fail .PdfError {} }
+    try { std.text.from_utf8(std.bytes.Bytes.into_vec(move output))? } catch {
+        _ => fail .PdfError {}
+    }
+}
+
+test "PDFBlood reads Markdown, text and JSON page information" {
+    provide { std.sys.Host } {
+        let file = "bench/pdf/example.pdf"
+        assert default_format("FILE.PDF") == "markdown"
+        let md = read_doc(file, default_format(file))?
+        assert md.contains("# Quarterly report")
+        assert md.contains("| London | 125 |")
+        assert md.contains("https://github.com/reasonz/office-blood")
+        assert md.contains("Appendix on the second page.")
+        assert read_doc(file, "text")?.contains("London 125")
+        assert info_text(file)?.starts_with("{")
+    }
+}

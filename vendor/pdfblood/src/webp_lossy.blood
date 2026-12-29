@@ -1,0 +1,856 @@
+// The lossy half of WebP: a key frame of VP8 (RFC 6386). The picture is made of squares of 16 by 16 places, each guessed from the ones
+// above and to the left and then put right by a few waves. At the end the seams between the squares are smoothed.
+namespace pdfblood.webp
+
+/// Reads one choice after the other, each with how likely it is (section 7).
+@derive(Copy)
+priv struct Coder {
+    /// The next bits, from the highest down, and how many of them count.
+    value: u64 = 0
+    have: u64 = 0
+    range: u32 = 255
+    at: u64
+    end: u64
+    /// More was asked for than there is.
+    over: bool = false
+}
+
+@inline(never)
+priv fn Coder.fill(mut c: Coder, d: [u8]) {
+    if c.at + 8 <= c.end {
+        c.value |= std.bytes.load_u64_be(d, c.at) >> c.have
+        let more = (64 - c.have) >> 3
+        c.at += more
+        c.have += 8 * more
+        return
+    }
+    if c.at >= c.end {
+        c.over = true
+        c.have += 48
+        return
+    }
+    // what the quick way left below the bits it counted
+    c.value &= ~(~0u64 >> c.have)
+    while c.have <= 56 && c.at < c.end {
+        c.value |= d[c.at].to_u64() << (56 - c.have)
+        c.at += 1
+        c.have += 8
+    }
+}
+
+/// A choice that is 0 with a likelihood of `p` in 256.
+@inline(always)
+@overflow(wrap)
+priv fn Coder.bit(mut c: Coder, d: [u8], p: u8) -> bool {
+    if c.have < 8 {
+        c.fill(d)
+    }
+    let split = 1 + ((c.range - 1) * p.to_u32() >> 8)
+    let mark = split.to_u64() << 56
+    let one = c.value >= mark
+    if one {
+        c.range -= split
+        c.value -= mark
+    } else {
+        c.range = split
+    }
+    let shift = std.u32.leading_zeros(c.range) - 24
+    c.range <<= shift
+    c.value <<= shift
+    c.have -= shift.to_u64()
+    one
+}
+
+priv fn Coder.number(mut c: Coder, d: [u8], bits: u32) -> i32 {
+    let v: i32 = 0
+    for _ in 0..bits {
+        v = 2 * v + if c.bit(d, 128) { 1 } else { 0 }
+    }
+    v
+}
+
+/// A number with its sign behind it, or 0 when a first bit says that none is there.
+priv fn Coder.maybe_signed(mut c: Coder, d: [u8], bits: u32) -> i32 {
+    if !c.bit(d, 128) {
+        return 0
+    }
+    let v = c.number(d, bits)
+    if c.bit(d, 128) { 0 - v } else { v }
+}
+
+/// What the waves of the parts of a square are multiplied with: the first and the others of brightness, of the first waves of
+/// brightness that are coded together, and of colour.
+@derive(Copy)
+pub struct Steps {
+    y: [i32; 2] = [0, 0]
+    first: [i32; 2] = [0, 0]
+    color: [i32; 2] = [0, 0]
+}
+
+/// How the seams around and inside a square are smoothed (15.4). Nothing is done when `edge` is 0.
+@derive(Copy)
+pub struct Smooth {
+    edge: u8 = 0
+    inner: u8 = 0
+    /// Beyond it the brightness changes so fast that only the places next to the seam are touched.
+    fast: u8 = 0
+    /// Whether the seams inside are smoothed too.
+    inside: bool = false
+}
+
+priv const GUESS_AVERAGE: u8 = 0
+priv const GUESS_SLOPE: u8 = 1
+priv const GUESS_DOWN: u8 = 2
+priv const GUESS_ACROSS: u8 = 3
+
+pub struct Lossy {
+    across: u64
+    down: u64
+    /// The three planes: brightness, and the two of colour at half the size. In whole squares.
+    y: Vec<u8>
+    u: Vec<u8>
+    v: Vec<u8>
+    likely: [u8; 1056]
+    segmented: bool = false
+    mapped: bool = false
+    segment_likely: [u8; 3] = [255, 255, 255]
+    steps: [Steps; 4] = [Steps {}, Steps {}, Steps {}, Steps {}]
+    /// By segment, and for squares guessed in small blocks plus 4.
+    smooth: [Smooth; 8] = [Smooth {}, Smooth {}, Smooth {}, Smooth {}, Smooth {}, Smooth {}, Smooth {}, Smooth {}]
+    smoothed: bool = false
+    simple: bool = false
+    skips: bool = false
+    skip_likely: u8 = 0
+}
+
+pub fn lossy_size(d: [u8]) -> Option<(u32, u32)> {
+    if d.len() < 10 || d[0] & 1 != 0 || d[0] >> 1 & 7 > 3 || d[0] & 0x10 == 0 || d[3] != 0x9d || d[4] != 1 || d[5] != 0x2a {
+        return .None
+    }
+    let w = (d[6].to_u32() | d[7].to_u32() << 8) & 0x3fff
+    let h = (d[8].to_u32() | d[9].to_u32() << 8) & 0x3fff
+    if w == 0 || h == 0 { .None } else { .Some((w, h)) }
+}
+
+priv fn step_of(table: [u8; 256], index: i32) -> i32 {
+    let i = std.num.clamp(index, 0, 127).to_u64()
+    table[2 * i].to_i32() * 256 + table[2 * i + 1].to_i32()
+}
+
+/// Reads what holds for the whole frame (9.3 to 9.11 and 19.2). Returns how many parts the waves are in, as a power of two.
+priv fn Lossy.read_frame(mut f: Lossy, d: [u8], mut c: Coder) -> u32 {
+    // the kind of colours, and whether values stay in their range by themselves: neither matters here
+    let _ = c.number(d, 2)
+    f.segmented = c.bit(d, 128)
+    // segments without numbers of their own have zeros that stand for themselves
+    let absolute = true
+    let segment_step: [i32; 4] = [0i32; 4]
+    let segment_level: [i32; 4] = [0i32; 4]
+    if f.segmented {
+        f.mapped = c.bit(d, 128)
+        if c.bit(d, 128) {
+            absolute = c.bit(d, 128)
+            for i in 0u64..4 {
+                segment_step[i] = c.maybe_signed(d, 7)
+            }
+            for i in 0u64..4 {
+                segment_level[i] = c.maybe_signed(d, 6)
+            }
+        }
+        if f.mapped {
+            for i in 0u64..3 {
+                f.segment_likely[i] = if c.bit(d, 128) { c.number(d, 8).to_u8() } else { 255 }
+            }
+        }
+    }
+    f.simple = c.bit(d, 128)
+    let level = c.number(d, 6)
+    let sharp = c.number(d, 3)
+    // what is added for squares that were not guessed from another frame, and for those in small blocks
+    let all_more: i32 = 0
+    let small_more: i32 = 0
+    if c.bit(d, 128) && c.bit(d, 128) {
+        for i in 0..8 {
+            let v = c.maybe_signed(d, 6)
+            if i == 0 {
+                all_more = v
+            } else if i == 4 {
+                small_more = v
+            }
+        }
+    }
+    let parts = c.number(d, 2).to_u32()
+    let base = c.number(d, 7)
+    let more: [i32; 5] = [0i32; 5]
+    for i in 0u64..5 {
+        more[i] = c.maybe_signed(d, 4)
+    }
+    // whether the likelihoods hold for later frames
+    let _ = c.number(d, 1)
+    for i in 0u64..4 {
+        let q = if !f.segmented { base } else if absolute { segment_step[i] } else { base + segment_step[i] }
+        f.steps[i] = Steps {
+            y: [step_of(WEBP_FIRST_STEPS, q + more[0]), step_of(WEBP_OTHER_STEPS, q)],
+            first: [2 * step_of(WEBP_FIRST_STEPS, q + more[1]), std.num.max(8, step_of(WEBP_OTHER_STEPS, q + more[2]) * 155 / 100)],
+            color: [std.num.min(132, step_of(WEBP_FIRST_STEPS, q + more[3])), step_of(WEBP_OTHER_STEPS, q + more[4])],
+        }
+        let own = if !f.segmented { level } else if absolute { segment_level[i] } else { level + segment_level[i] }
+        for small in 0u64..2 {
+            let l = std.num.clamp(own + all_more + if small == 1 { small_more } else { 0 }, 0, 63)
+            let inner = l
+            if sharp > 0 {
+                inner = std.num.min(if sharp > 4 { l >> 2 } else { l >> 1 }, 9 - sharp)
+            }
+            inner = std.num.max(inner, 1)
+            if l > 0 {
+                f.smooth[i + 4 * small] = Smooth { edge: (2 * l + inner).to_u8(), inner: inner.to_u8(), fast: if l >= 40 { 2 } else if l >= 15 { 1 } else { 0 }, inside: small == 1 }
+            }
+        }
+    }
+    f.smoothed = level > 0
+    for i in 0u64..1056 {
+        if c.bit(d, WEBP_UPDATES[i]) {
+            f.likely[i] = c.number(d, 8).to_u8()
+        }
+    }
+    f.skips = c.bit(d, 128)
+    if f.skips {
+        f.skip_likely = c.number(d, 8).to_u8()
+    }
+    parts
+}
+
+/// The mode of a small block, from those above and to the left (11.2). The numbers are ours to choose; these are those of the
+/// standard, whose table goes by them.
+priv fn Coder.small_mode(mut c: Coder, d: [u8], above: u8, left: u8) -> u8 {
+    let at = (above.to_u64() * 10 + left.to_u64()) * 9
+    if !c.bit(d, WEBP_MODES[at]) {
+        return 0
+    }
+    if !c.bit(d, WEBP_MODES[at + 1]) {
+        return 1
+    }
+    if !c.bit(d, WEBP_MODES[at + 2]) {
+        return 2
+    }
+    if !c.bit(d, WEBP_MODES[at + 3]) {
+        if !c.bit(d, WEBP_MODES[at + 4]) {
+            return 3
+        }
+        return if c.bit(d, WEBP_MODES[at + 5]) { 6 } else { 5 }
+    }
+    if !c.bit(d, WEBP_MODES[at + 6]) {
+        return 4
+    }
+    if !c.bit(d, WEBP_MODES[at + 7]) {
+        return 7
+    }
+    if c.bit(d, WEBP_MODES[at + 8]) { 9 } else { 8 }
+}
+
+/// Where the likelihoods for a place in a block begin.
+priv const BANDS: [u16; 17] = [0, 33, 66, 99, 198, 132, 165, 198, 198, 198, 198, 198, 198, 198, 198, 231, 0]
+/// The order in which waves are written: the long ones first.
+priv const WAVE_ORDER: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+/// How likely the further bits of large values are, by class: 5 to 6, 7 to 10, 11 to 18, 19 to 34, 35 to 66, and above.
+priv const MORE_BITS: [u8; 72] = [
+    159, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 165, 145, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 173, 148, 140, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    176, 155, 140, 135, 0, 0, 0, 0, 0, 0, 0, 0, 180, 157, 141, 134, 130, 0, 0, 0, 0, 0, 0, 0, 254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129, 0,
+]
+priv const MORE_FROM: [i32; 6] = [5, 7, 11, 19, 35, 67]
+
+/// A value of 2 or more (13.2); `p` is where its likelihoods begin.
+@inline(never)
+priv fn Coder.large(mut c: Coder, d: [u8], likely: [u8; 1056], p: u64) -> i32 {
+    if !c.bit(d, likely[p + 3]) {
+        if !c.bit(d, likely[p + 4]) {
+            return 2
+        }
+        return if c.bit(d, likely[p + 5]) { 4 } else { 3 }
+    }
+    let class: u64 = 0
+    if !c.bit(d, likely[p + 6]) {
+        class = if c.bit(d, likely[p + 7]) { 1 } else { 0 }
+    } else if !c.bit(d, likely[p + 8]) {
+        class = if c.bit(d, likely[p + 9]) { 3 } else { 2 }
+    } else {
+        class = if c.bit(d, likely[p + 10]) { 5 } else { 4 }
+    }
+    let v: i32 = 0
+    let i = class * 12
+    while MORE_BITS[i] != 0 {
+        v = 2 * v + if c.bit(d, MORE_BITS[i]) { 1 } else { 0 }
+        i += 1
+    }
+    MORE_FROM[class] + v
+}
+
+/// Whether a block of `kind` has any waves. Most have none, and then nothing else is asked.
+@inline(always)
+@overflow(wrap)
+priv fn Coder.begins(mut c: Coder, d: [u8], likely: [u8; 1056], kind: u64, near: u64, first: u64) -> bool {
+    c.bit(d, likely[kind * 264 + first * 33 + near * 11])
+}
+
+/// Reads the waves of a block that has some, from place `first` on, multiplied, into `out` from `to` on. Returns the place behind the last.
+@overflow(wrap)
+priv fn read_block(mut coder: Coder, d: [u8], likely: [u8; 1056], kind: u64, near: u64, first: u64, steps: [i32; 2], mut out: [i16; 400], to: u64) -> u64 {
+    let c = coder
+    let table = kind * 264
+    let n = first
+    let p = table + BANDS[n].to_u64() + near * 11
+    let step = steps[if first > 0 { 1 } else { 0 }]
+    while true {
+        if !c.bit(d, likely[p + 1]) {
+            // a zero, which is never the last
+            n += 1
+            step = steps[1]
+            if n == 16 {
+                break
+            }
+            p = table + BANDS[n].to_u64()
+            continue
+        }
+        let v: i32 = 1
+        let next: u64 = 11
+        if c.bit(d, likely[p + 2]) {
+            v = c.large(d, likely, p)
+            next = 22
+        }
+        if c.bit(d, 128) {
+            v = 0 - v
+        }
+        out[to + WAVE_ORDER[n].to_u64()] = low_half(v * step)
+        step = steps[1]
+        n += 1
+        if n == 16 {
+            break
+        }
+        p = table + BANDS[n].to_u64() + next
+        if !c.bit(d, likely[p]) {
+            break
+        }
+    }
+    coder = c
+    n
+}
+
+/// The lower 16 bits as a number with a sign, as every reader keeps them.
+@inline(always)
+@overflow(wrap)
+priv fn low_half(v: i32) -> i16 {
+    (((v + 32768) & 0xffff) - 32768).to_i16()
+}
+
+/// The first waves of the 16 blocks of brightness, coded as a block of their own (14.3).
+@overflow(wrap)
+priv fn spread_first(mut w: [i16; 400]) {
+    let t: [i32; 16] = [0i32; 16]
+    for i in 0u64..4 {
+        let a = w[384 + i].to_i32() + w[396 + i].to_i32()
+        let b = w[388 + i].to_i32() + w[392 + i].to_i32()
+        let c = w[388 + i].to_i32() - w[392 + i].to_i32()
+        let e = w[384 + i].to_i32() - w[396 + i].to_i32()
+        t[i] = a + b
+        t[4 + i] = c + e
+        t[8 + i] = a - b
+        t[12 + i] = e - c
+    }
+    for i in 0u64..4 {
+        let a = t[4 * i] + t[4 * i + 3] + 3
+        let b = t[4 * i + 1] + t[4 * i + 2]
+        let c = t[4 * i + 1] - t[4 * i + 2]
+        let e = t[4 * i] - t[4 * i + 3] + 3
+        w[64 * i] = low_half(a + b >> 3)
+        w[64 * i + 16] = low_half(c + e >> 3)
+        w[64 * i + 32] = low_half(a - b >> 3)
+        w[64 * i + 48] = low_half(e - c >> 3)
+    }
+}
+
+@inline(always)
+pub fn byte(v: i32) -> u8 {
+    if v < 0 { 0 } else if v > 255 { 255 } else { v.to_u8() }
+}
+
+/// The square in hand with the places around it that guesses are made from. Each row has 32 bytes; brightness begins in the second
+/// row at byte 8, with room for the places above and to the right. Then come the two colours side by side.
+priv const ROW: u64 = 32
+priv const AT_Y: u64 = 40
+priv const AT_U: u64 = 584
+priv const AT_V: u64 = 600
+priv const DESK: u64 = 832
+
+/// Times the root of 2 and the cosine and the sine of an eighth turn, in 16 bits behind the point (14.4).
+@inline(always)
+@overflow(wrap)
+priv fn by_cosine(v: i32) -> i32 {
+    v + (v * 20091 >> 16)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn by_sine(v: i32) -> i32 {
+    v * 35468 >> 16
+}
+
+/// Adds the waves of a block to what was guessed. `n` is the place behind the last one that is not 0.
+@overflow(wrap)
+priv fn add_waves(mut b: [u8; 832], at: u64, mut w: [i16; 400], from: u64, n: u64) {
+    if n <= 1 {
+        let v = w[from].to_i32() + 4 >> 3
+        w[from] = 0
+        if v != 0 {
+            for y in 0u64..4 {
+                for x in 0u64..4 {
+                    b[at + ROW * y + x] = byte(b[at + ROW * y + x].to_i32() + v)
+                }
+            }
+        }
+        return
+    }
+    let t: [i32; 16] = [0i32; 16]
+    for i in 0u64..4 {
+        let p = w[from + i].to_i32()
+        let q = w[from + 4 + i].to_i32()
+        let r = w[from + 8 + i].to_i32()
+        let s = w[from + 12 + i].to_i32()
+        let c = by_sine(q) - by_cosine(s)
+        let e = by_cosine(q) + by_sine(s)
+        t[i] = p + r + e
+        t[4 + i] = p - r + c
+        t[8 + i] = p - r - c
+        t[12 + i] = p + r - e
+    }
+    for y in 0u64..4 {
+        let p = t[4 * y] + 4
+        let r = t[4 * y + 2]
+        let c = by_sine(t[4 * y + 1]) - by_cosine(t[4 * y + 3])
+        let e = by_cosine(t[4 * y + 1]) + by_sine(t[4 * y + 3])
+        let k = at + ROW * y
+        b[k] = byte(b[k].to_i32() + (p + r + e >> 3))
+        b[k + 1] = byte(b[k + 1].to_i32() + (p - r + c >> 3))
+        b[k + 2] = byte(b[k + 2].to_i32() + (p - r - c >> 3))
+        b[k + 3] = byte(b[k + 3].to_i32() + (p + r - e >> 3))
+    }
+    for i in from..from + 16 {
+        w[i] = 0
+    }
+}
+
+/// Writes a row of a square: 16 places, or the first 8.
+@inline(always)
+priv fn put_row(mut b: [u8; 832], at: u64, v: simd<u8, 16>, size: u64) {
+    if size == 16 {
+        std.simd.u8x16.store_slice(v, mut b, at)
+    } else {
+        std.bytes.store_u64_le_slice(mut b, at, std.bytes.load_u64_le(std.simd.u8x16.to_array(v), 0))
+    }
+}
+
+/// Guesses a square of 16 or 8 places a side (12.2). `above` and `beside` say whether there is one on that side.
+@overflow(wrap)
+priv fn guess_square(mut b: [u8; 832], at: u64, size: u64, mode: u8, above: bool, beside: bool) {
+    // the row above, of which eight places may belong to something else
+    let top = std.simd.u8x16.load_slice(b, at - ROW)
+    if mode == GUESS_DOWN {
+        for y in 0..size {
+            put_row(mut b, at + ROW * y, top, size)
+        }
+    } else if mode == GUESS_ACROSS {
+        for y in 0..size {
+            put_row(mut b, at + ROW * y, std.simd.u8x16.splat(b[at + ROW * y - 1]), size)
+        }
+    } else if mode == GUESS_SLOPE {
+        let corner = b[at - ROW - 1].to_i32()
+        for y in 0..size {
+            // either more or less than above
+            let more = b[at + ROW * y - 1].to_i32() - corner
+            let v = std.simd.u8x16.sat_sub(std.simd.u8x16.sat_add(top, std.simd.u8x16.splat(byte(more))), std.simd.u8x16.splat(byte(0 - more)))
+            put_row(mut b, at + ROW * y, v, size)
+        }
+    } else {
+        let sum: u32 = 0
+        let count: u32 = 0
+        if above {
+            for x in 0..size {
+                sum += b[at - ROW + x].to_u32()
+            }
+            count += size.to_u32()
+        }
+        if beside {
+            for y in 0..size {
+                sum += b[at + ROW * y - 1].to_u32()
+            }
+            count += size.to_u32()
+        }
+        let v = if count == 0 { 128 } else { ((sum + count / 2) / count).to_u8() }
+        for y in 0..size {
+            put_row(mut b, at + ROW * y, std.simd.u8x16.splat(v), size)
+        }
+    }
+}
+
+/// The slope for a small block.
+@overflow(wrap)
+priv fn guess_slope(mut b: [u8; 832], at: u64) {
+    let corner = b[at - ROW - 1].to_i32()
+    for y in 0u64..4 {
+        let more = b[at + ROW * y - 1].to_i32() - corner
+        for x in 0u64..4 {
+            b[at + ROW * y + x] = byte(b[at - ROW + x].to_i32() + more)
+        }
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mean2(a: u8, b: u8) -> u8 {
+    (a.to_u32() + b.to_u32() + 1 >> 1).to_u8()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mean3(a: u8, b: u8, c: u8) -> u8 {
+    (a.to_u32() + 2 * b.to_u32() + c.to_u32() + 2 >> 2).to_u8()
+}
+
+/// Guesses a small block (12.3). The slanted modes run along the edge of places that are known: from the lowest one on the left up to
+/// the corner, and on to the right above the block.
+@overflow(wrap)
+priv fn guess_small(mut b: [u8; 832], at: u64, mode: u8) {
+    if mode == GUESS_SLOPE {
+        guess_slope(mut b, at)
+        return
+    }
+    let e: [u8; 13] = [0u8; 13]
+    for i in 0u64..4 {
+        e[i] = b[at + ROW * (3 - i) - 1]
+    }
+    for i in 0u64..9 {
+        e[4 + i] = b[at - ROW - 1 + i]
+    }
+    match mode {
+        0 => {
+            let sum: u32 = 4
+            for i in 0u64..4 {
+                sum += e[i].to_u32() + e[5 + i].to_u32()
+            }
+            put_lines(mut b, at, [(sum >> 3).to_u8(); 10], 0, 0)
+        }
+        2 => for x in 0u64..4 {
+            let v = mean3(e[4 + x], e[5 + x], e[6 + x])
+            for y in 0u64..4 {
+                b[at + ROW * y + x] = v
+            }
+        }
+        3 => for y in 0u64..4 {
+            let v = if y == 3 { mean3(e[1], e[0], e[0]) } else { mean3(e[4 - y], e[3 - y], e[2 - y]) }
+            for x in 0u64..4 {
+                b[at + ROW * y + x] = v
+            }
+        }
+        4 => {
+            // down to the left
+            let l: [u8; 10] = [0u8; 10]
+            for i in 0u64..7 {
+                l[i] = mean3(e[5 + i], e[6 + i], e[std.num.min(7 + i, 12)])
+            }
+            put_lines(mut b, at, l, 1, 1)
+        }
+        5 => {
+            // down to the right: the lines begin at the lower left
+            let l: [u8; 10] = [0u8; 10]
+            for i in 0u64..7 {
+                l[i] = mean3(e[i], e[i + 1], e[i + 2])
+            }
+            for y in 0u64..4 {
+                for x in 0u64..4 {
+                    b[at + ROW * y + x] = l[3 + x - y]
+                }
+            }
+        }
+        6 => for x in 0u64..4 {
+            // steep, to the right
+            b[at + x] = mean2(e[4 + x], e[5 + x])
+            b[at + ROW + x] = mean3(e[3 + x], e[4 + x], e[5 + x])
+            b[at + 2 * ROW + x] = if x == 0 { mean3(e[2], e[3], e[4]) } else { mean2(e[3 + x], e[4 + x]) }
+            b[at + 3 * ROW + x] = if x == 0 { mean3(e[1], e[2], e[3]) } else { mean3(e[2 + x], e[3 + x], e[4 + x]) }
+        }
+        7 => {
+            // steep, to the left; the last two places break the rule
+            for x in 0u64..4 {
+                b[at + x] = mean2(e[5 + x], e[6 + x])
+                b[at + ROW + x] = mean3(e[5 + x], e[6 + x], e[7 + x])
+                b[at + 2 * ROW + x] = mean2(e[6 + x], e[7 + x])
+                b[at + 3 * ROW + x] = mean3(e[6 + x], e[7 + x], e[8 + x])
+            }
+            b[at + 2 * ROW + 3] = mean3(e[9], e[10], e[11])
+            b[at + 3 * ROW + 3] = mean3(e[10], e[11], e[12])
+        }
+        8 => {
+            // flat, downwards: from the lower left, two places further for each row up
+            let l: [u8; 10] = [mean2(e[0], e[1]), mean3(e[0], e[1], e[2]), mean2(e[1], e[2]), mean3(e[1], e[2], e[3]), mean2(e[2], e[3]), mean3(e[2], e[3], e[4]), mean2(e[3], e[4]), mean3(e[3], e[4], e[5]), mean3(e[4], e[5], e[6]), mean3(e[5], e[6], e[7])]
+            for y in 0u64..4 {
+                for x in 0u64..4 {
+                    b[at + ROW * y + x] = l[6 - 2 * y + x]
+                }
+            }
+        }
+        _ => {
+            // flat, upwards; below the lowest place there is only that
+            let l: [u8; 10] = [mean2(e[3], e[2]), mean3(e[3], e[2], e[1]), mean2(e[2], e[1]), mean3(e[2], e[1], e[0]), mean2(e[1], e[0]), mean3(e[1], e[0], e[0]), e[0], e[0], e[0], e[0]]
+            put_lines(mut b, at, l, 1, 2)
+        }
+    }
+}
+
+/// Fills a small block so that the value depends on a sum of the place across and down.
+@inline(always)
+@overflow(wrap)
+priv fn put_lines(mut b: [u8; 832], at: u64, l: [u8; 10], by_x: u64, by_y: u64) {
+    for y in 0u64..4 {
+        for x in 0u64..4 {
+            b[at + ROW * y + x] = l[by_x * x + by_y * y]
+        }
+    }
+}
+
+/// The three planes of a picture: one byte for each place, and one of each colour for four.
+pub struct Planes {
+    y: Vec<u8>
+    u: Vec<u8>
+    v: Vec<u8>
+    /// Bytes from row to row in `y`; half as many in the others.
+    stride: u64
+    /// How many rows from the top were read.
+    rows: u64
+}
+
+/// The row above the squares in hand as it was before its seams were smoothed. The first place is the corner.
+priv struct Above {
+    y: Vec<u8>
+    u: Vec<u8>
+    v: Vec<u8>
+    /// The modes of the small blocks, four for each square.
+    modes: Vec<u8>
+    /// For each square whether its lowest blocks have waves: four of brightness, two of each colour, and the first waves.
+    waves: Vec<u8>
+}
+
+pub fn read_lossy(d: [u8], w: u64, h: u64) -> Option<Planes> {
+    let across = (w + 15) / 16
+    let down = (h + 15) / 16
+    let first = d[0].to_u64() >> 5 | d[1].to_u64() << 3 | d[2].to_u64() << 11
+    let start = std.num.min(10 + first, d.len())
+    let c = Coder { at: 10, end: start }
+    let f = Lossy { across, down, y: Vec.filled(256 * across * down, 0), u: Vec.filled(64 * across * down, 0), v: Vec.filled(64 * across * down, 0), likely: WEBP_COEFFICIENTS }
+    let parts = 1u64 << f.read_frame(d, mut c)
+    if c.over {
+        return .None
+    }
+    // the waves of every so manieth row of squares are in one part, whose sizes stand in front
+    let coders: Vec<Coder> = []
+    let at = start + 3 * (parts - 1)
+    for i in 0..parts {
+        let end = d.len()
+        let k = start + 3 * i
+        if i + 1 < parts && k + 3 <= d.len() {
+            end = std.num.min(at + (d[k].to_u64() | d[k + 1].to_u64() << 8 | d[k + 2].to_u64() << 16), d.len())
+        }
+        at = std.num.min(at, d.len())
+        coders.push(Coder { at, end })
+        at = end
+    }
+    let above = Above { y: Vec.filled(16 * across + 1, 127), u: Vec.filled(8 * across + 1, 127), v: Vec.filled(8 * across + 1, 127), modes: Vec.filled(4 * across, 0), waves: Vec.filled(9 * across, 0) }
+    let smooth: Vec<Smooth> = Vec.filled(across, Smooth {})
+    let rows: u64 = 0
+    while rows < down {
+        if !f.read_row(d, mut c, mut coders[rows & (parts - 1)], rows, mut above, mut smooth) {
+            break
+        }
+        let y = 256 * across * (rows + 1) - 16 * across
+        let u = 64 * across * (rows + 1) - 8 * across
+        above.y.copy_from_slice(1, f.y.view_of(), y, 16 * across)
+        above.u.copy_from_slice(1, f.u.view_of(), u, 8 * across)
+        above.v.copy_from_slice(1, f.v.view_of(), u, 8 * across)
+        if f.smoothed {
+            f.smooth_row(rows, smooth.view_of())
+        }
+        rows += 1
+    }
+    if rows == 0 {
+        return .None
+    }
+    let Lossy { y, u, v, .. } = move f
+    .Some(Planes { y, u, v, stride: 16 * across, rows: std.num.min(16 * rows, h) })
+}
+
+/// Reads a row of squares. False when the file ends inside it.
+priv fn Lossy.read_row(mut f: Lossy, d: [u8], mut c: Coder, mut coder: Coder, row: u64, mut above: Above, mut smooth: Vec<Smooth>) -> bool {
+    let b: [u8; 832] = [0u8; 832]
+    let w: [i16; 400] = [0i16; 400]
+    let ends: [u8; 24] = [0u8; 24]
+    let modes: [u8; 16] = [0u8; 16]
+    let left_modes: [u8; 4] = [0u8; 4]
+    let left_waves: [u8; 9] = [0u8; 9]
+    // beyond the left side all is 129, and above the picture 127
+    for y in 0u64..17 {
+        b[AT_Y + ROW * y - ROW - 1] = if y == 0 && row == 0 { 127 } else { 129 }
+    }
+    for y in 0u64..9 {
+        let v: u8 = if y == 0 && row == 0 { 127 } else { 129 }
+        b[AT_U + ROW * y - ROW - 1] = v
+        b[AT_V + ROW * y - ROW - 1] = v
+    }
+    let stride = 16 * f.across
+    for i in 0..f.across {
+        let segment: u64 = 0
+        if f.mapped {
+            segment = if !c.bit(d, f.segment_likely[0]) { if c.bit(d, f.segment_likely[1]) { 1 } else { 0 } } else if c.bit(d, f.segment_likely[2]) { 3 } else { 2 }
+        }
+        let skip = f.skips && c.bit(d, f.skip_likely)
+        let small = !c.bit(d, 145)
+        let mode: u8 = 0
+        if small {
+            for k in 0u64..16 {
+                let up = if k < 4 { above.modes[4 * i + k] } else { modes[k - 4] }
+                let left = if k & 3 == 0 { left_modes[k >> 2] } else { modes[k - 1] }
+                modes[k] = c.small_mode(d, up, left)
+            }
+            for k in 0u64..4 {
+                above.modes[4 * i + k] = modes[12 + k]
+                left_modes[k] = modes[4 * k + 3]
+            }
+        } else {
+            mode = if c.bit(d, 156) { if c.bit(d, 128) { GUESS_SLOPE } else { GUESS_ACROSS } } else if c.bit(d, 163) { GUESS_DOWN } else { GUESS_AVERAGE }
+            for k in 0u64..4 {
+                above.modes[4 * i + k] = mode
+                left_modes[k] = mode
+            }
+        }
+        let color_mode = if !c.bit(d, 142) { GUESS_AVERAGE } else if !c.bit(d, 114) { GUESS_DOWN } else if c.bit(d, 183) { GUESS_SLOPE } else { GUESS_ACROSS }
+        if c.over {
+            return false
+        }
+        // the waves
+        let any = false
+        if skip {
+            for k in 0u64..if small { 8u64 } else { 9 } {
+                above.waves[9 * i + k] = 0
+                left_waves[k] = 0
+            }
+        } else {
+            any = f.read_waves(d, mut coder, f.steps[segment], small, mut above.waves, 9 * i, mut left_waves, mut w, mut ends)
+            if coder.over {
+                return false
+            }
+        }
+        // what stands above
+        std.simd.u8x16.store_slice(std.simd.u8x16.load_slice(above.y.view_of(), 16 * i + 1), mut b, AT_Y - ROW)
+        std.bytes.store_u64_le_slice(mut b, AT_U - ROW, std.bytes.load_u64_le(above.u, 8 * i + 1))
+        std.bytes.store_u64_le_slice(mut b, AT_V - ROW, std.bytes.load_u64_le(above.v, 8 * i + 1))
+        if i > 0 {
+            b[AT_Y - ROW - 1] = above.y[16 * i]
+            b[AT_U - ROW - 1] = above.u[8 * i]
+            b[AT_V - ROW - 1] = above.v[8 * i]
+        }
+        if small {
+            // the lower blocks at the right side see the same places above to the right as the highest one
+            for x in 0u64..4 {
+                let v = above.y[std.num.min(16 * i + 17 + x, 16 * f.across)]
+                for y in 0u64..4 {
+                    b[AT_Y - ROW + 4 * ROW * y + 16 + x] = v
+                }
+            }
+            for k in 0u64..16 {
+                let to = AT_Y + 4 * ROW * (k >> 2) + 4 * (k & 3)
+                guess_small(mut b, to, modes[k])
+                if any {
+                    add_waves(mut b, to, mut w, 16 * k, ends[k].to_u64())
+                }
+            }
+        } else {
+            guess_square(mut b, AT_Y, 16, mode, row > 0, i > 0)
+            if any {
+                for k in 0u64..16 {
+                    add_waves(mut b, AT_Y + 4 * ROW * (k >> 2) + 4 * (k & 3), mut w, 16 * k, ends[k].to_u64())
+                }
+            }
+        }
+        guess_square(mut b, AT_U, 8, color_mode, row > 0, i > 0)
+        guess_square(mut b, AT_V, 8, color_mode, row > 0, i > 0)
+        if any {
+            for k in 0u64..4 {
+                let to = 4 * ROW * (k >> 1) + 4 * (k & 1)
+                add_waves(mut b, AT_U + to, mut w, 256 + 16 * k, ends[16 + k].to_u64())
+                add_waves(mut b, AT_V + to, mut w, 320 + 16 * k, ends[20 + k].to_u64())
+            }
+        }
+        smooth[i] = f.smooth[segment + if small { 4 } else { 0 }]
+        smooth[i].inside = small || any
+        // into the planes, and the right side becomes the left one of the next square
+        for y in 0u64..16 {
+            store_row(mut f.y, (16 * row + y) * stride + 16 * i, std.simd.u8x16.load_slice(b, AT_Y + ROW * y))
+            b[AT_Y + ROW * y - 1] = b[AT_Y + ROW * y + 15]
+        }
+        for y in 0u64..8 {
+            let to = (8 * row + y) * (stride / 2) + 8 * i
+            f.u.put_u64_le(to, std.bytes.load_u64_le(b, AT_U + ROW * y))
+            f.v.put_u64_le(to, std.bytes.load_u64_le(b, AT_V + ROW * y))
+            b[AT_U + ROW * y - 1] = b[AT_U + ROW * y + 7]
+            b[AT_V + ROW * y - 1] = b[AT_V + ROW * y + 7]
+        }
+    }
+    true
+}
+
+@inline(always)
+priv fn store_row(mut out: [u8], at: u64, v: simd<u8, 16>) {
+    std.simd.u8x16.store_slice(v, mut out, at)
+}
+
+/// Reads all waves of a square and where each block ends. True when some place in it changes by them.
+priv fn Lossy.read_waves(f: Lossy, d: [u8], mut coder: Coder, steps: Steps, small: bool, mut above: Vec<u8>, at: u64, mut left: [u8; 9], mut w: [i16; 400], mut ends: [u8; 24]) -> bool {
+    let c = coder
+    let kind: u64 = 3
+    let first: u64 = 0
+    if !small {
+        let near = (above[at + 8] + left[8]).to_u64()
+        let n = if c.begins(d, f.likely, 1, near, 0) { read_block(mut c, d, f.likely, 1, near, 0, steps.first, mut w, 384) } else { 0 }
+        let some: u8 = if n > 0 { 1 } else { 0 }
+        above[at + 8] = some
+        left[8] = some
+        if n > 0 {
+            spread_first(mut w)
+            for i in 384u64..400 {
+                w[i] = 0
+            }
+        }
+        kind = 0
+        first = 1
+    }
+    let any = false
+    for k in 0u64..16 {
+        let near = (above[at + (k & 3)] + left[k >> 2]).to_u64()
+        let n = if c.begins(d, f.likely, kind, near, first) { read_block(mut c, d, f.likely, kind, near, first, steps.y, mut w, 16 * k) } else { first }
+        let some: u8 = if n > first { 1 } else { 0 }
+        above[at + (k & 3)] = some
+        left[k >> 2] = some
+        ends[k] = n.to_u8()
+        any = any || n > 1 || w[16 * k] != 0
+    }
+    for k in 0u64..8 {
+        let a = 4 + 2 * (k >> 2) + (k & 1)
+        let l = 4 + (k >> 1)
+        let near = (above[at + a] + left[l]).to_u64()
+        let n = if c.begins(d, f.likely, 2, near, 0) { read_block(mut c, d, f.likely, 2, near, 0, steps.color, mut w, 256 + 16 * k) } else { 0 }
+        let some: u8 = if n > 0 { 1 } else { 0 }
+        above[at + a] = some
+        left[l] = some
+        ends[16 + k] = n.to_u8()
+        any = any || n > 1 || w[256 + 16 * k] != 0
+    }
+    coder = c
+    any
+}

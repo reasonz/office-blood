@@ -25,7 +25,8 @@ priv struct Placed {
     pub cell: Cell,
 }
 
-priv struct SheetRef {
+struct SheetRef {
+    hidden: bool,
     pub name: str,
     pub rid: str,
 }
@@ -186,7 +187,8 @@ fn parse_workbook(xml_bytes: [u8]) -> Vec<SheetRef> fails { xml.Error } {
                     let a_name = token.attr(buf, "name")
                     let a_id = token.attr(buf, "id")
                     if a_name is .Some(an) && a_id is .Some(ai) {
-                        out.push(SheetRef { name: an.value(buf), rid: ai.value(buf) })
+                        let state = office_blood.attr_str(token.attr(buf,"state"),buf)
+                        out.push(SheetRef { hidden: state == "hidden" || state == "veryHidden", name: an.value(buf), rid: ai.value(buf) })
                     }
                 }
             },
@@ -367,7 +369,7 @@ pub fn sheet_paths(archive: zip.Archive, opts: zip.Options) -> Vec<str> fails { 
     }
     let out: Vec<str> = []
     for i in 0..refs.len() {
-        let rf = refs.get_cloned(i) ?? SheetRef { name: "", rid: "" }
+        let rf = refs.get_cloned(i) ?? SheetRef { hidden: false, name: "", rid: "" }
         let target = targets.lookup(rf.rid) ?? ""
         out.push(sheet_path(target, i))
     }
@@ -395,7 +397,7 @@ pub fn parse(archive: zip.Archive, opts: zip.Options) -> Vec<Sheet> fails { zip.
     }
     let sheets: Vec<Sheet> = []
     for i in 0..refs.len() {
-        let rf = refs.get_cloned(i) ?? SheetRef { name: "", rid: "" }
+        let rf = refs.get_cloned(i) ?? SheetRef { hidden: false, name: "", rid: "" }
         let target = targets.lookup(rf.rid) ?? ""
         let path = sheet_path(target, i)
         let ws = archive.bytes(path, opts)?
@@ -912,10 +914,6 @@ pub fn to_markdown(sheets: Vec<Sheet>) -> str {
     out
 }
 
-pub fn to_html(sheets: Vec<Sheet>) -> str {
-    styled_html(sheets, BookStyles { xfs: [], dxfs: [], epoch: false }, [], [])
-}
-
 fn styled_html(sheets: Vec<Sheet>, styles: BookStyles, rules_by_sheet: Vec<Vec<Rule>>, drawings: Vec<str>) -> str {
     let si: u64 = 0
     let out: str = "<!DOCTYPE html>\n<html>\n<head>\n<meta charset='utf-8'>\n<title>office-blood</title>\n<style>body{font-family:-apple-system,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;margin:24px;background:#fff;color:#1f2328}h2{font-size:1.2em}table{border-collapse:collapse;margin:8px 0}td,th{border:1px solid #d0d7de;padding:4px 10px}th{background:#f6f8fa}tr:nth-child(even) td{background:#fafbfc}</style>\n</head>\n<body>\n"
@@ -1181,7 +1179,7 @@ test "merged cells parse and render with rowspan" {
     let m: Vec<str> = ["A1:A2"]
     let sh2 = Sheet { name: sh.name, rows: sh.rows, merges: m }
     let sheets2: Vec<Sheet> = [sh2]
-    let html = to_html(sheets2)
+    let html = styled_html(sheets2, BookStyles { xfs: [], dxfs: [], epoch: false }, [], [])
     assert office_blood.text_has(html, "rowspan=\"2\"")
 }
 
@@ -1202,7 +1200,7 @@ test "parses the openpyxl fixture" {
         assert sheets[1].name == "备注"
         assert office_blood.text_has(to_text(sheets), "苹果\t10\t3.5")
         assert office_blood.text_has(to_markdown(sheets), "## 数据")
-        assert office_blood.text_has(to_html(sheets), "<th>名称</th>")
+        assert office_blood.text_has(styled_html(sheets, BookStyles { xfs: [], dxfs: [], epoch: false }, [], []), "<th>名称</th>")
     }
 }
 
@@ -1262,7 +1260,7 @@ test "bold cells are detected and rendered" {
         assert !sheets[0].rows[1][0].bold
         let md = to_markdown(sheets)
         assert office_blood.text_has(md, "**粗体**")
-        let html = to_html(sheets)
+        let html = styled_html(sheets, BookStyles { xfs: [], dxfs: [], epoch: false }, [], [])
         assert office_blood.text_has(html, "<b>粗体</b>")
     }
 }

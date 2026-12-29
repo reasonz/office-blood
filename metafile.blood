@@ -1,0 +1,171 @@
+// Polygon-based WMF and EMF records. Output contains only numeric geometry
+// and generated RGB styles. No embedded escape records or scripts are run.
+namespace office_blood
+
+fn mf16(data: [u8], i: u64) -> u64 {
+    data[i].to_u64() + 256 * data[i+1].to_u64()
+}
+
+fn mf32(data: [u8], i: u64) -> u64 {
+    mf16(data,i) + 65536 * mf16(data,i+2)
+}
+
+fn signed16(data: [u8], i: u64) -> i64 {
+    let n = mf16(data,i).to_i64()
+    if n < 32768 { n } else { n - 65536 }
+}
+
+fn signed32(data: [u8], i: u64) -> i64 {
+    let n = mf32(data,i).to_i64()
+    if n < 2147483648 { n } else { n - 4294967296 }
+}
+
+fn paint(data: [u8], at: u64) -> str {
+    "rgb(${data[at]},${data[at+1]},${data[at+2]})"
+}
+
+fn polygon(data: [u8], at: u64, count: u64, filled: bool) -> str {
+    let out: str = ""
+    for i in 0..count {
+        let off = at + i*4
+        if i == 0 { out.push("M") } else { out.push(" ") }
+        out.push("${signed16(data,off)},${signed16(data,off+2)}")
+    }
+    if filled { out.push("Z") }
+    out
+}
+
+fn metafile(data: [u8], emf: bool) -> str {
+    if data.len() < 44 || data.len() > 8388608 { return "" }
+    let mut_index: u64 = 0
+    let ox: i64 = 0
+    let oy: i64 = 0
+    let w: i64 = 0
+    let h: i64 = 0
+    let sx: f64 = 1.0
+    let sy: f64 = 1.0
+    let x0: i64 = 0
+    let y0: i64 = 0
+    let vx: i64 = 0
+    let vy: i64 = 0
+    let wx: i64 = 1
+    let wy: i64 = 1
+    if emf {
+        if mf32(data,0) != 1 || mf32(data,40) != 1179469088 { return "" }
+        ox = signed32(data,8); oy = signed32(data,12)
+        w = signed32(data,16) - ox + 1; h = signed32(data,20) - oy + 1
+    } else {
+        if mf32(data,0) != 2596720087 { return "" }
+        ox = signed16(data,6); oy = signed16(data,8)
+        w = signed16(data,10) - ox; h = signed16(data,12) - oy
+        mut_index = 40
+    }
+    if w <= 0 || h <= 0 { return "" }
+    let handles: Map<u64,str> = Map.new()
+    let brushes: Map<u64,bool> = Map.new()
+    let free: u64 = 0
+    let fill: str = "white"
+    let stroke: str = "none"
+    let body: str = ""
+    let limit: u64 = 0
+    while mut_index + 8 <= data.len() {
+        let i = mut_index
+        let op = if emf { mf32(data,i) } else { mf16(data,i+4) }
+        let size = if emf { mf32(data,i+4) } else { mf32(data,i)*2 }
+        if size < 8 || size > data.len() - i { return "" }
+        mut_index += size
+        limit += 1
+        if limit > 100000 || body.len() > 16777216 { return "" }
+        if (emf && op == 14) || (!emf && op == 0) { break }
+        if emf && size >= 16 {
+            if op == 10 { x0 = signed32(data,i+8); y0 = signed32(data,i+12) }
+            if op == 9 { wx = signed32(data,i+8); wy = signed32(data,i+12) }
+            if op == 11 { vx = signed32(data,i+8); vy = signed32(data,i+12) }
+            if op == 39 && size >= 24 {
+                let id = mf32(data,i+8)
+                handles.insert(id,if mf32(data,i+12) == 1 { "none" } else { paint(data,i+16) })
+                brushes.insert(id,true)
+            }
+            if op == 38 && size >= 28 {
+                let id = mf32(data,i+8)
+                handles.insert(id,if mf32(data,i+12) == 5 { "none" } else { paint(data,i+24) })
+                brushes.insert(id,false)
+            }
+        }
+        if !emf {
+            if op == 524 && size >= 10 {
+                if signed16(data,i+6) < 0 { sy = -1.0; y0 = oy*2 + h }
+                if signed16(data,i+8) < 0 { sx = -1.0; x0 = ox*2 + w }
+            }
+            if op == 496 {
+                let id = mf16(data,i+6)
+                handles.insert(id,"")
+                if id < free { free = id }
+            }
+            if op == 764 || op == 762 || op == 763 || op == 247 {
+                while !(handles.lookup(free) ?? "").is_empty() { free += 1 }
+                let color = if op == 764 && size >= 14 { if mf16(data,i+6) == 1 { "none" } else { paint(data,i+8) } }
+                    else if op == 762 && size >= 18 { if mf16(data,i+6) == 5 { "none" } else { paint(data,i+12) } }
+                    else { "skip" }
+                handles.insert(free,color)
+                brushes.insert(free,op == 764)
+                free += 1
+            }
+        }
+        if (emf && op == 37 && size >= 12) || (!emf && op == 301) {
+            let id = if emf { mf32(data,i+8) } else { mf16(data,i+6) }
+            let color = handles.lookup(id) ?? ""
+            if !color.is_empty() && color != "skip" {
+                if brushes.lookup(id) ?? false { fill = color } else { stroke = color }
+            }
+            if id == 2147483656 { stroke = "none" }
+            if id == 2147483653 { fill = "none" }
+        }
+        let d: str = ""
+        let closed = true
+        if emf && (op == 86 || op == 87) && size >= 28 {
+            let n = mf32(data,i+24)
+            if n > (size-28)/4 { return "" }
+            closed = op == 86
+            d = polygon(data,i+28,n,closed)
+        } else if emf && op == 91 && size >= 32 {
+            let groups = mf32(data,i+24)
+            if groups > (size-32)/4 { return "" }
+            let start = i+32+groups*4
+            for g in 0..groups {
+                let n = mf32(data,i+32+g*4)
+                if n > (i+size-start)/4 { return "" }
+                d.push(polygon(data,start,n,true))
+                start += n*4
+            }
+        } else if !emf && (op == 804 || op == 805) {
+            let n = mf16(data,i+6)
+            if n > (size-8)/4 { return "" }
+            closed = op == 804
+            d = polygon(data,i+8,n,closed)
+        } else if !emf && op == 1048 && size >= 14 {
+            let x = signed16(data,i+12)
+            let y = signed16(data,i+10)
+            let width = signed16(data,i+8) - x
+            let height = signed16(data,i+6) - y
+            if width > 0 && height > 0 {
+                body.push("<ellipse cx='${x+width/2}' cy='${y+height/2}' rx='${width/2}' ry='${height/2}' fill='${fill}' stroke='${stroke}'/>")
+            }
+        }
+        if !d.is_empty() {
+            let brush = if closed { fill.clone() } else { "none" }
+            body.push("<path d='${d}' fill='${brush}' stroke='${stroke}' fill-rule='evenodd'/>")
+        }
+    }
+    if body.is_empty() { return "" }
+    if emf && wx != 0 && wy != 0 && vx != 0 && vy != 0 {
+        sx = vx.to_f64()/wx.to_f64()
+        sy = vy.to_f64()/wy.to_f64()
+    }
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='${ox} ${oy} ${w} ${h}'><g transform='scale(${sx} ${sy}) translate(${0 - x0} ${0 - y0})'>${body}</g></svg>"
+}
+
+test "truncated metafile headers are ignored" {
+    assert metafile([1,2],true).is_empty()
+    assert metafile([1,2],false).is_empty()
+}

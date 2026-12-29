@@ -1,0 +1,59 @@
+// The command line: commands, options, page selections and `--set`.
+namespace pdfblood
+
+pub const VERSION: str = "0.3.1"
+
+pub const COMMAND_TEXT: u8 = 0
+pub const COMMAND_WORDS: u8 = 1
+pub const COMMAND_TABLES: u8 = 2
+pub const COMMAND_CHARS: u8 = 3
+pub const COMMAND_INFO: u8 = 4
+pub const COMMAND_INSPECT: u8 = 5
+pub const COMMAND_MARKDOWN: u8 = 6
+pub const COMMAND_READ: u8 = 7
+pub const COMMAND_IMAGES: u8 = 8
+pub const COMMAND_LINKS: u8 = 9
+
+pub const FORMAT_PLAIN: u8 = 0
+pub const FORMAT_JSON: u8 = 1
+pub const FORMAT_CSV: u8 = 2
+pub const FORMAT_JSONL: u8 = 3
+
+/// One item of `--pages`: pages `first..last`, with 0 standing for the last page.
+@derive(Copy)
+pub struct PageItem {
+    first: u64
+    last: u64
+}
+
+pub struct Options {
+    command: u8 = 0
+    format: u8 = 0
+    files: Vec<std.path.OsPath> = []
+    /// Empty means every page.
+    pages: Vec<PageItem> = []
+    crop: Option<Box4> = Option.None
+    words: WordSettings = WordSettings {}
+    tables: TableSettings = TableSettings {}
+    rules: Rules
+    /// 0 chooses from the CPU count.
+    jobs: u64 = 0
+    /// Bytes of memory the program may use; 0 for no limit of its own.
+    max_memory: Option<u64> = Option.None
+    recursive: bool = false
+    /// `read`: the most it prints, 0 for no limit.
+    max_bytes: u64 = 25000
+    /// `read`: print only the lines with these words.
+    find: str = ""
+    /// `inspect` decodes the pictures and looks for writing in them.
+    look: bool = false
+    /// `markdown` and `read`: which links they have.
+    links: u8 = LINKS_WEB
+    /// Where the output goes, a file or a directory; empty when not said.
+    output: std.path.OsPath = std.path.OsPath.new()
+    /// Files that are there may be replaced.
+    force: bool = false
+    /// `images`: smaller pictures are left out.
+    least_width: u64 = 0
+    least_height: u64 = 0
+}

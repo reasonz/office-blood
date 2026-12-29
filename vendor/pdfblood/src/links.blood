@@ -1,0 +1,672 @@
+// Where a file leads: the links on its pages, its buttons and its bookmarks (ISO 32000 §12.3, §12.5.6.5 and §12.6).
+//
+// Nothing is opened or run here. A target is what somebody wrote into the file: it is given as it is in JSON, and `safe_address`
+// writes the ones that Markdown may have.
+namespace pdfblood
+
+/// Which links Markdown has: none, those that lead out of the file, or also those to its own pages.
+pub const LINKS_NONE: u8 = 0
+pub const LINKS_WEB: u8 = 1
+pub const LINKS_ALL: u8 = 2
+
+pub const LINK_WEB: u8 = 0
+pub const LINK_MAIL: u8 = 1
+pub const LINK_PHONE: u8 = 2
+pub const LINK_PAGE: u8 = 3
+pub const LINK_FILE: u8 = 4
+pub const LINK_PROGRAM: u8 = 5
+pub const LINK_SCRIPT: u8 = 6
+pub const LINK_DATA: u8 = 7
+pub const LINK_ACTION: u8 = 8
+pub const LINK_OTHER: u8 = 9
+const LINK_KINDS: [str; 10] = ["web", "mail", "phone", "page", "file", "program", "script", "data", "action", "other"]
+
+pub const FROM_LINK: u8 = 0
+pub const FROM_BUTTON: u8 = 1
+pub const FROM_NOTE: u8 = 2
+pub const FROM_BOOKMARK: u8 = 3
+const LINK_SOURCES: [str; 4] = ["link", "button", "note", "bookmark"]
+
+/// Bytes of a target or a name that are kept. Servers and browsers take addresses of about 8,000; the longest seen in 2,300 files has 1,968.
+/// A picture inside a `data:` address has millions.
+const MAX_TARGET: u64 = 8192
+/// Actions that one click sets off, one after another; more is a loop.
+const MAX_ACTIONS: u64 = 100
+/// Work for each of them after the first: real files have one or two, and a list of them that thousands of links share would
+/// print far more than the file holds.
+const CHAIN_WORK: u64 = 2048
+
+/// One thing that leads somewhere. An annotation whose action is followed by others gives one for each.
+pub struct Link {
+    kind: u8
+    from: u8 = 0
+    /// The address, the file, the start of the script or the name of the action; empty for a page of this file.
+    target: str = ""
+    /// It was longer than `MAX_TARGET`.
+    cut: bool = false
+    /// The destination by its name, if it has one.
+    name: str = ""
+    /// The page it leads to, from 1; 0 for none.
+    page: u64 = 0
+    /// The place on that page.
+    left: Option<f64> = Option.None
+    top: Option<f64> = Option.None
+    /// Where it is on its page, one box for each line, in output coordinates.
+    areas: Vec<Box4> = []
+    /// Viewers do not show it: by its flags, or on a layer that is switched off.
+    hidden: bool = false
+    /// What a bookmark says, and how deep it stands.
+    title: str = ""
+    level: u64 = 0
+}
+
+pub fn Link.kind_name(l: Link) -> str {
+    LINK_KINDS[l.kind.to_u64()].clone()
+}
+
+pub fn Link.source_name(l: Link) -> str {
+    LINK_SOURCES[l.from.to_u64()].clone()
+}
+
+/// What tells where a destination is. Read once, when the first link to a page is met.
+pub struct Places {
+    ready: bool = false
+    /// The pages, from 1, by the number of their object.
+    pages: Map<u32, u32> = []
+    /// Named destinations in the order of their names: those of the tree, and those of the older dictionary.
+    names: Vec<NamedPlace> = []
+    old: Vec<NamedPlace> = []
+    /// What may still be spent on links beside the reading of the pages, once that is known.
+    allowed: bool = false
+    work_left: u64 = 0
+}
+
+priv fn Places.prepare(mut p: Places, mut doc: Document, tree: PageTree) {
+    if p.ready {
+        return
+    }
+    p.ready = true
+    for i in 0..tree.pages.len() {
+        let num = tree.pages[i].num
+        // of a page listed twice the first place counts
+        if num != 0 && !p.pages.contains(num) {
+            p.pages.insert(num, i.to_u32() + 1)
+        }
+    }
+    let catalog = doc.catalog()
+    let names = doc.get(catalog, "Names")
+    p.names = doc.places_in(doc.tree_pairs(doc.objs.lookup(names, "Dests"), "Names"))
+    let old = doc.get(catalog, "Dests")
+    let pairs: Vec<(u32, u32)> = []
+    let counts = last_ones(doc.objs, old)
+    for i in 0..counts.len() {
+        if counts[i] {
+            let key = doc.objs.dict_key(old, i).to_vec()
+            pairs.push((doc.objs.add_bytes(.Name, key.view_of()), doc.objs.dict_value(old, i)))
+        }
+    }
+    p.old = doc.places_in(pairs)
+    let _ = doc.spend(NOTE_WORK * (p.names.len() + p.old.len()))
+}
+
+priv fn place_named(list: Vec<NamedPlace>, doc: Document, wanted: [u8]) -> u32 {
+    let low: u64 = 0
+    let high = list.len()
+    while low < high {
+        let mid = (low + high) / 2
+        match std.bytes.cmp(doc.objs.bytes(list[mid].name), wanted) {
+            .Less => low = mid + 1
+            .Equal => return list[mid].place
+            .Greater => high = mid
+        }
+    }
+    0
+}
+
+/// Text of a target: UTF-8 where it is that, else as in other strings of a PDF. True when it was cut.
+priv fn target_text(bytes: [u8]) -> (str, bool) {
+    let cut = bytes.len() > MAX_TARGET
+    let end = if cut { whole_before(bytes, MAX_TARGET) } else { bytes.len() }
+    let part = bytes[0..end]
+    (if part.is_valid_utf8() { std.text.from_utf8_lossy(part) } else { text_up_to(part, MAX_TARGET) }, cut)
+}
+
+/// A string, a name or the start of a stream as text.
+priv fn Document.said_in(mut doc: Document, h: u32) -> (str, bool) {
+    let bytes: Vec<u8> = []
+    if doc.objs.kind(h) == .Stream {
+        // a script; a longer one is cut anyway
+        let broken = doc.broken_hits
+        let data = doc.decode_stream(h, MAX_VALUE).data
+        doc.broken_hits = broken
+        bytes = data.view_of()[0..std.num.min(data.len(), MAX_TARGET + 1)].to_vec()
+    } else if doc.objs.kind(h) == .Text || doc.objs.kind(h) == .Name {
+        let all = doc.objs.bytes(h)
+        bytes = all[0..std.num.min(all.len(), MAX_TARGET + 1)].to_vec()
+    }
+    let _ = doc.spend(bytes.len())
+    target_text(bytes.view_of())
+}
+
+/// The file that a file specification names (§7.11).
+priv fn Document.file_named(mut doc: Document, h: u32) -> (str, bool) {
+    if doc.objs.dict_of(h) == 0 {
+        return doc.said_in(h)
+    }
+    for key in ["UF", "F", "Unix", "DOS", "Mac"] {
+        let found = doc.get(h, key)
+        if doc.objs.kind(found) == .Text {
+            return doc.said_in(found)
+        }
+    }
+    ("", false)
+}
+
+// ---- Addresses ----
+
+/// An address without what browsers drop before they read it: blanks and control characters around it, tabs and line ends inside.
+priv fn trimmed_address(t: str) -> str {
+    let raw = std.bytes.of_str(t)
+    let from: u64 = 0
+    let end = raw.len()
+    while from < end && raw[from] <= ' ' {
+        from += 1
+    }
+    while end > from && raw[end - 1] <= ' ' {
+        end -= 1
+    }
+    let out: Vec<u8> = []
+    for b in raw.view_of()[from..end] {
+        if b != '\n' && b != '\r' && b != '\t' {
+            out.push(b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The scheme of an address in small letters, without its colon; empty when it has none.
+priv fn scheme_of(t: str) -> str {
+    let raw = std.bytes.of_str(t)
+    if raw.len() == 0 || !is_letter(raw[0]) {
+        return ""
+    }
+    for i in 0..raw.len() {
+        let c = raw[i]
+        if c == ':' {
+            return std.text.lower(t[0..i].clone())
+        }
+        if !is_letter(c) && !is_digit(c) && c != '+' && c != '-' && c != '.' {
+            break
+        }
+    }
+    ""
+}
+
+/// Endings of file names. `report.pdf` alone is a file and not a computer, though it looks like the name of one.
+const FILE_ENDINGS: str = "pdf htm html xhtml shtml php asp aspx jsp doc docx xls xlsx ppt pptx odt ods txt rtf csv xml json zip gz tar jpg jpeg png gif tif tiff svg mp3 mp4 avi mov exe bat cmd js css md ps eps indd dwg"
+
+/// Whether an address without a scheme starts with the name of a computer, as in `example.com/page`.
+priv fn starts_with_host(t: str) -> bool {
+    let raw = std.bytes.of_str(t)
+    let end: u64 = 0
+    while end < raw.len() && raw[end] != '/' && raw[end] != '?' && raw[end] != '#' && raw[end] != ':' {
+        end += 1
+    }
+    let labels = t[0..end].clone().split(".")
+    if labels.len() < 2 {
+        return false
+    }
+    for l in labels {
+        if l.len() == 0 {
+            return false
+        }
+        for i in 0..l.len() {
+            let c = l.byte(i)
+            if !is_letter(c) && !is_digit(c) && c != '-' && c < 0x80 {
+                return false
+            }
+        }
+    }
+    let last = std.text.lower(labels[labels.len() - 1])
+    if last.len() < 2 || is_digit(last.byte(0)) {
+        return false
+    }
+    std.text.lower(labels[0]) == "www" || end < raw.len() || !named_in(std.bytes.of_str(last).view_of(), FILE_ENDINGS)
+}
+
+/// What kind of target an address is.
+priv fn kind_of_address(t: str) -> u8 {
+    let lowered = std.text.lower(if t.len() > 4 { t[0..t.floor_char_boundary(5)].clone() } else { t.clone() })
+    if lowered.starts_with("www.") {
+        return LINK_WEB
+    }
+    let scheme = scheme_of(t)
+    if scheme == "http" || scheme == "https" || scheme == "ftp" {
+        LINK_WEB
+    } else if scheme == "mailto" {
+        LINK_MAIL
+    } else if scheme == "tel" {
+        LINK_PHONE
+    } else if scheme == "file" {
+        LINK_FILE
+    } else if scheme == "javascript" || scheme == "vbscript" {
+        LINK_SCRIPT
+    } else if scheme == "data" {
+        LINK_DATA
+    } else if scheme.len() == 1 {
+        // `C:\report.pdf`
+        LINK_FILE
+    } else if scheme.len() > 0 {
+        // `example.com:8080/page`
+        if scheme.contains(".") && starts_with_host(t) { LINK_WEB } else { LINK_OTHER }
+    } else if t.starts_with("//") {
+        LINK_WEB
+    } else if t.len() == 0 || t.starts_with("#") {
+        LINK_OTHER
+    } else if is_mail_address(t) {
+        LINK_MAIL
+    } else if starts_with_host(t) {
+        LINK_WEB
+    } else {
+        LINK_FILE
+    }
+}
+
+/// `name@example.com`, and perhaps a question mark and more.
+priv fn is_mail_address(t: str) -> bool {
+    let raw = std.bytes.of_str(t)
+    let at = std.bytes.find_byte(raw.view_of(), 0, raw.len(), '@')
+    if at == 0 || at + 1 >= raw.len() {
+        return false
+    }
+    for b in raw.view_of()[0..at] {
+        if b <= ' ' || b == '/' || b == ':' || b == '?' || b == '#' {
+            return false
+        }
+    }
+    starts_with_host(t[at + 1..].clone())
+}
+
+/// A relative address put after the base that the file gives for them (§12.6.4.8), as RFC 3986 says for the common forms.
+priv fn after_base(base: str, t: str) -> str {
+    let raw = std.bytes.of_str(base)
+    // where the path starts
+    let start = std.bytes.find(raw.view_of(), 0, raw.len(), b"://")
+    if start >= raw.len() || t.len() == 0 {
+        return t.clone()
+    }
+    let path = std.bytes.find_byte(raw.view_of(), start + 3, raw.len(), '/')
+    if t.starts_with("/") {
+        return "${base[0..path]}$t"
+    }
+    let last = path
+    let end = path
+    while end < raw.len() && raw[end] != '?' && raw[end] != '#' {
+        last = if raw[end] == '/' { end } else { last }
+        end += 1
+    }
+    if t.starts_with("#") || t.starts_with("?") { "${base[0..end]}$t" } else { "${base[0..last]}/$t" }
+}
+
+/// Puts one byte into an address: as it is, or as `%` and its number.
+priv fn push_in_address(mut out: Vec<u8>, b: u8) {
+    // what ends an address or a cell in Markdown, or is not in RFC 3986 at all: with no byte beyond ASCII, no letter can pass
+    // for another and none can turn the order of the rest
+    let odd = b <= ' ' || b >= 0x7f || b == '(' || b == ')' || b == '<' || b == '>' || b == '"' || b == '\\' || b == '[' || b == ']' || b == '|' || b == '`' || b == '{' || b == '}' || b == '^' || b == '*'
+    if !odd {
+        out.push(b)
+        return
+    }
+    let digits = "0123456789ABCDEF"
+    out.push('%')
+    out.push(digits.byte((b >> 4).to_u64()))
+    out.push(digits.byte((b & 15).to_u64()))
+}
+
+/// An address that says plainly where it leads, whatever is in it.
+pub fn plain_address(t: str) -> Vec<u8> {
+    let raw = std.bytes.of_str(t)
+    let out: Vec<u8> = []
+    // in Markdown `&copy;` is a sign, also inside an address
+    let entity = false
+    for i in 0..raw.len() {
+        let b = raw[i]
+        let hex = b == '%' && !(i + 2 < raw.len() && hex_value(raw[i + 1]) is .Some(_) && hex_value(raw[i + 2]) is .Some(_))
+        if hex || (b == ';' && entity) {
+            push_all(mut out, if hex { b"%25" } else { b"%3B" })
+        } else {
+            push_in_address(mut out, b)
+        }
+        entity = b == '&' || (entity && (is_letter(b) || is_digit(b) || b == '#'))
+    }
+    out
+}
+
+/// The target of a link as Markdown may have it; empty for one that it may not: only the web, mail, telephones and, with
+/// `LINKS_ALL`, the pages of this file.
+pub fn Link.safe_address(l: Link, which: u8) -> Vec<u8> {
+    if l.kind == LINK_PAGE && which == LINKS_ALL && l.page != 0 {
+        return std.bytes.of_str("#page=${l.page}")
+    }
+    if which == LINKS_NONE || l.cut || l.target.len() == 0 {
+        return []
+    }
+    let scheme = scheme_of(l.target)
+    if l.kind == LINK_WEB {
+        // browsers and viewers take the web for granted
+        let web = scheme == "http" || scheme == "https" || scheme == "ftp"
+        plain_address(if web { l.target.clone() } else if l.target.starts_with("//") { "http:${l.target}" } else { "http://${l.target}" })
+    } else if l.kind == LINK_MAIL {
+        plain_address(if scheme == "mailto" { l.target.clone() } else { "mailto:${l.target}" })
+    } else if l.kind == LINK_PHONE {
+        plain_address(l.target)
+    } else {
+        []
+    }
+}
+
+// ---- Reading ----
+
+/// Fills in where a destination leads (§12.3.2).
+priv fn Document.find_place(mut doc: Document, mut places: Places, tree: PageTree, value: u32, mut link: Link) {
+    places.prepare(mut doc, tree)
+    let place = doc.resolve(value)
+    // a name can stand for a name only by mistake, and in a loop
+    for _ in 0..2 {
+        let kind = doc.objs.kind(place)
+        if kind != .Name && kind != .Text {
+            break
+        }
+        let wanted = doc.objs.bytes(place).to_vec()
+        if link.name.len() == 0 {
+            link.name = target_text(wanted.view_of()).0
+        }
+        place = doc.resolve(place_named(if kind == .Name { places.old } else { places.names }, doc, wanted.view_of()))
+        if doc.objs.kind(place) == .Dict {
+            place = doc.get(place, "D")
+        }
+    }
+    if doc.objs.kind(place) == .Dict {
+        place = doc.get(place, "D")
+    }
+    let first = doc.objs.node(doc.objs.item(place, 0))
+    if first.kind == .Int && first.v < tree.pages.len() {
+        link.page = first.v + 1
+    } else if first.kind == .Ref {
+        link.page = (places.pages.lookup(first.a) ?? 0).to_u64()
+    }
+    if link.page == 0 {
+        return
+    }
+    let how = doc.item(place, 1)
+    let info = tree.pages[link.page - 1]
+    let geometry = page_geometry(info.media, info.rotate, doc.rules)
+    // which of the numbers after the kind of view are the left and the upper edge
+    let left: u64 = 0
+    let top: u64 = 0
+    if doc.objs.is_name(how, "XYZ") {
+        left = 2
+        top = 3
+    } else if doc.objs.is_name(how, "FitH") || doc.objs.is_name(how, "FitBH") {
+        top = 2
+    } else if doc.objs.is_name(how, "FitV") || doc.objs.is_name(how, "FitBV") {
+        left = 2
+    } else if doc.objs.is_name(how, "FitR") {
+        left = 2
+        top = 5
+    }
+    let x: Option<f64> = .None
+    let y: Option<f64> = .None
+    if left > 0 {
+        let h = doc.item(place, left)
+        x = doc.objs.number(h)
+    }
+    if top > 0 {
+        let h = doc.item(place, top)
+        y = doc.objs.number(h)
+    }
+    // on a page that is turned, an edge of the file is another one on the screen
+    let level = info.rotate == 0 || info.rotate == 180
+    let at = page_box(geometry, Box4 { x0: x ?? 0.0, y0: y ?? 0.0, x1: x ?? 0.0, y1: y ?? 0.0 })
+    if (if level { x } else { y }) is .Some(_) {
+        link.left = .Some(at.x0)
+    }
+    if (if level { y } else { x }) is .Some(_) {
+        link.top = .Some(at.y0)
+    }
+}
+
+/// Adds what an action does, and those that follow it. `like` has the place of the link.
+priv fn Document.follow_action(mut doc: Document, mut places: Places, tree: PageTree, action: u32, like: Link, which: u8, mut out: Vec<Link>) {
+    let stack: Vec<u32> = [action]
+    let seen: Vec<u32> = []
+    let steps: u64 = 0
+    while (try stack.pop()).ok() is .Some(next) {
+        let node = doc.objs.node(next)
+        if node.kind == .Ref {
+            if seen.contains(node.a) {
+                continue
+            }
+            seen.push(node.a)
+        }
+        let dict = doc.resolve(next)
+        if doc.objs.dict_of(dict) == 0 {
+            continue
+        }
+        steps += 1
+        if steps > MAX_ACTIONS || !doc.spend(if steps > 1 { CHAIN_WORK } else { NOTE_WORK }) {
+            doc.limit_hits += 1
+            return
+        }
+        let link = like.clone()
+        let does = doc.get(dict, "S")
+        if doc.objs.is_name(does, "URI") {
+            let address = doc.get(dict, "URI")
+            let (target, cut) = doc.said_in(address)
+            link.target = trimmed_address(target)
+            link.cut = cut
+            if scheme_of(link.target).len() == 0 {
+                let base = doc.said_in(doc.get(doc.get(doc.catalog(), "URI"), "Base")).0
+                if base.len() > 0 && !(kind_of_address(link.target) == LINK_WEB || kind_of_address(link.target) == LINK_MAIL) {
+                    link.target = after_base(trimmed_address(base), link.target)
+                }
+            }
+            link.kind = kind_of_address(link.target)
+        } else if doc.objs.is_name(does, "GoTo") {
+            link.kind = LINK_PAGE
+            // where it leads is only looked up for those who ask
+            if which != LINKS_WEB {
+                doc.find_place(mut places, tree, doc.objs.lookup(dict, "D"), mut link)
+            }
+        } else if which == LINKS_WEB {
+            // Markdown has none of the others
+            link.kind = LINK_OTHER
+        } else if doc.objs.is_name(does, "GoToR") || doc.objs.is_name(does, "GoToE") {
+            link.kind = LINK_FILE
+            let named = doc.file_named(doc.get(dict, "F"))
+            if named.0.len() == 0 && doc.objs.is_name(does, "GoToE") {
+                // a file inside this one goes by its name in the list
+                named = doc.said_in(doc.get(doc.get(dict, "T"), "N"))
+            }
+            link.target = named.0.clone()
+            link.cut = named.1
+            let place = doc.get(dict, "D")
+            if doc.objs.kind(place) == .Text || doc.objs.kind(place) == .Name {
+                link.name = doc.said_in(place).0
+            } else if doc.objs.int(doc.item(place, 0)) is .Some(n) && n >= 0 {
+                link.page = n.to_u64() + 1
+            }
+        } else if doc.objs.is_name(does, "Launch") {
+            link.kind = LINK_PROGRAM
+            let named = doc.file_named(doc.get(dict, "F"))
+            let windows = doc.get(dict, "Win")
+            if named.0.len() == 0 {
+                named = doc.said_in(doc.get(windows, "F"))
+            }
+            let words = doc.said_in(doc.get(windows, "P")).0
+            link.target = if words.len() > 0 { "${named.0} $words" } else { named.0.clone() }
+            link.cut = named.1
+        } else if doc.objs.is_name(does, "JavaScript") {
+            link.kind = LINK_SCRIPT
+            let (target, cut) = doc.said_in(doc.get(dict, "JS"))
+            link.target = target
+            link.cut = cut
+        } else {
+            link.kind = LINK_ACTION
+            // where a form is sent to is worth more than that it is sent
+            let place = if doc.objs.is_name(does, "SubmitForm") { doc.file_named(doc.get(dict, "F")).0 } else if doc.objs.is_name(does, "Named") { doc.said_in(doc.get(dict, "N")).0 } else { "" }
+            let name = if doc.objs.kind(does) == .Name { doc.said_in(does).0 } else { "unknown" }
+            link.target = if place.len() > 0 { "$name $place" } else { name }
+        }
+        out.push(move link)
+        let after = doc.get(dict, "Next")
+        if doc.objs.kind(after) == .Array {
+            let k = std.num.min(doc.objs.array_len(after), MAX_ACTIONS)
+            while k > 0 {
+                k -= 1
+                stack.push(doc.objs.item(after, k))
+            }
+        } else if doc.objs.dict_of(after) != 0 {
+            stack.push(doc.objs.lookup(dict, "Next"))
+        }
+    }
+}
+
+/// The boxes of a link: one for each of its quadrilaterals (§12.5.6.5), or its rectangle.
+priv fn Document.link_areas(mut doc: Document, note: u32, geometry: PageGeometry) -> Vec<Box4> {
+    let sides = doc.get(note, "Rect")
+    let whole = rectangle(mut doc, sides)
+    let quads = doc.get(note, "QuadPoints")
+    let n = doc.objs.array_len(quads) / 8
+    let out: Vec<Box4> = []
+    if whole is .Some(r) && n > 0 && doc.spend(8 * n) {
+        for q in 0..n {
+            let box: Option<Box4> = .None
+            let good = true
+            for k in 0u64..4 {
+                let (h, v) = (doc.item(quads, 8 * q + 2 * k), doc.item(quads, 8 * q + 2 * k + 1))
+                if doc.objs.number(h) is .Some(x) && doc.objs.number(v) is .Some(y) {
+                    let here = Box4 { x0: x, y0: y, x1: x, y1: y }
+                    box = .Some(if box is .Some(b) { union_of(b, here) } else { here })
+                } else {
+                    good = false
+                    break
+                }
+            }
+            // as the standard has it, all of them lie inside the rectangle or none counts; a point is for rounding
+            if good && box is .Some(b) && b.x0 >= r.x0 - 1.0 && b.y0 >= r.y0 - 1.0 && b.x1 <= r.x1 + 1.0 && b.y1 <= r.y1 + 1.0 {
+                out.push(page_box(geometry, b))
+            } else {
+                out.clear()
+                break
+            }
+        }
+    }
+    if out.len() == 0 && whole is .Some(r) {
+        out.push(page_box(geometry, r))
+    }
+    out
+}
+
+/// The links of a page in the order in which the file has them; later ones lie over earlier ones. With `LINKS_WEB` only as
+/// much is read as Markdown needs.
+pub fn Document.links_of(mut doc: Document, mut places: Places, tree: PageTree, index: u64, which: u8) -> Vec<Link> {
+    let out: Vec<Link> = []
+    let info = tree.pages[index]
+    if doc.objs.lookup(info.dict, "Annots") == 0 {
+        return out
+    }
+    let list = doc.get(info.dict, "Annots")
+    let count = doc.objs.array_len(list)
+    if count > MAX_ANNOTATIONS {
+        doc.limit_hits += 1
+        count = MAX_ANNOTATIONS
+    }
+    let geometry = page_geometry(info.media, info.rotate, doc.rules)
+    let seen: Map<u32, bool> = []
+    for i in 0..count {
+        if !doc.spend(NOTE_WORK) {
+            doc.limit_hits += 1
+            break
+        }
+        let broken = doc.broken_hits
+        let named = doc.objs.item(list, i)
+        let gone = doc.leads_nowhere(named)
+        let note = if gone { 0 } else { doc.item(list, i) }
+        if gone || doc.leads_nowhere(named) {
+            doc.broken_hits = broken
+            continue
+        }
+        if doc.objs.dict_of(note) == 0 || seen.contains(note) {
+            continue
+        }
+        seen.insert(note, true)
+        let subtype = doc.get(note, "Subtype")
+        let is_link = doc.objs.is_name(subtype, "Link")
+        let is_field = doc.objs.is_name(subtype, "Widget")
+        let place = if is_field { 0 } else { doc.objs.lookup(note, "Dest") }
+        let action = doc.objs.lookup(note, "A")
+        // what a button does when it is let go or pressed
+        let more = if is_field { doc.get(note, "AA") } else { 0 }
+        let (up, down) = (doc.objs.lookup(more, "U"), doc.objs.lookup(more, "D"))
+        if !is_link && place == 0 && action == 0 && up == 0 && down == 0 {
+            continue
+        }
+        let like = Link { kind: LINK_PAGE, from: if is_link { FROM_LINK } else if is_field { FROM_BUTTON } else { FROM_NOTE } }
+        like.areas = doc.link_areas(note, geometry)
+        let layer = doc.objs.lookup(note, "OC")
+        like.hidden = (doc.get_int(note, "F") ?? 0) & (FLAG_HIDDEN | FLAG_NO_VIEW) != 0 || (layer != 0 && !doc.shows(layer))
+        let before = out.len()
+        if place != 0 {
+            let link = like.clone()
+            if which != LINKS_WEB {
+                doc.find_place(mut places, tree, place, mut link)
+            }
+            out.push(move link)
+        }
+        if action != 0 {
+            doc.follow_action(mut places, tree, action, like, which, mut out)
+        }
+        for each in [up, down] {
+            if each != 0 {
+                let made: Vec<Link> = []
+                doc.follow_action(mut places, tree, each, like, which, mut made)
+                // what buttons do to the page itself, such as to hide a part of it, leads nowhere
+                for l in made {
+                    if l.kind != LINK_ACTION || l.target.starts_with("Named ") || l.target.starts_with("SubmitForm") {
+                        out.push(l.clone())
+                    }
+                }
+            }
+        }
+        if out.len() == before && is_link {
+            // a link that leads nowhere is one all the same
+            out.push(move like)
+        }
+    }
+    out
+}
+
+/// The bookmarks that lead somewhere, with what they say.
+pub fn Document.bookmark_links(mut doc: Document, mut places: Places, tree: PageTree) -> Vec<Link> {
+    let out: Vec<Link> = []
+    for mark in doc.bookmarks() {
+        if !doc.spend(NOTE_WORK) {
+            doc.limit_hits += 1
+            break
+        }
+        let like = Link { kind: LINK_PAGE, from: FROM_BOOKMARK, level: mark.depth.to_u64() }
+        like.title = doc.said_in(doc.get(mark.dict, "Title")).0
+        let place = doc.objs.lookup(mark.dict, "Dest")
+        let action = doc.objs.lookup(mark.dict, "A")
+        if place != 0 {
+            let link = like.clone()
+            doc.find_place(mut places, tree, place, mut link)
+            out.push(move link)
+        }
+        if action != 0 {
+            doc.follow_action(mut places, tree, action, like, LINKS_ALL, mut out)
+        }
+    }
+    out
+}

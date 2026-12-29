@@ -2,36 +2,38 @@
 
 English · [简体中文](README.zh-CN.md)
 
-A command-line tool and stdio MCP server written in [Blood](https://github.com/anomalyco/blood) for working with DOCX, XLSX and PPTX files. It reads and writes Office Open XML packages directly. Microsoft Office and LibreOffice are not required at runtime.
+A command-line tool and stdio MCP server written in [Blood](https://github.com/anomalyco/blood) for working with DOCX, XLSX and PPTX files. It reads and writes Office Open XML packages directly. Microsoft Office and LibreOffice are not required at runtime. Embedded [PDFBlood](vendor/pdfblood) converts PDFs with a text layer to Markdown or plain text.
 
 This is an independent project. It uses [OfficeCLI](https://github.com/iOfficeAI/OfficeCLI) as a reference in selected integration tests. Commands, selectors and output formats differ.
 
 ## Size, performance and fidelity
 
-The **0.1.3 macOS arm64 executable is 1.22 MB**, compared with 34.03 MB for OfficeCLI 1.0.169 (96.4% smaller). The [release archive](https://github.com/reasonz/office-blood/releases/download/v0.1.3/office-blood-0.1.3-macos-arm64.tar.gz) is 680 KiB including documentation and the license.
+**The 0.1.4 source build is 3.68 MB** on macOS arm64 including PDFBlood, compared with 34.03 MB for OfficeCLI 1.0.169 and 1.22 MB for [office-blood 0.1.3](bench/results/README.md). Timings cover Office workloads only.
 
 ### Command latency
 
 Median elapsed time on an Apple M4 running macOS 27.2.1. Each tool ran once on a fresh copy, then 20 times on the same path. Only the latter 20 runs count toward the median. Each call starts a CLI process. OfficeCLI can reuse its resident process.
 
-| Workload | office-blood 0.1.3 | OfficeCLI 1.0.169 | Speedup |
+| Workload | office-blood 0.1.4 | OfficeCLI 1.0.169 | Speedup |
 | --- | ---: | ---: | ---: |
-| DOCX text · 5 paragraphs | 3.67 ms | 127.17 ms | 34.6× |
-| DOCX text · 5,001 paragraphs | 9.19 ms | 149.30 ms | 16.3× |
-| XLSX values · 20,010 cells | 13.89 ms | 154.21 ms | 11.1× |
-| PPTX text · 100 slides | 3.85 ms | 131.53 ms | 34.1× |
-| DOCX to HTML · 5 paragraphs | 3.92 ms | 137.53 ms | 35.1× |
-| Replace first paragraph and save · 5 paragraphs | 11.82 ms | 457.50 ms | 38.7× |
+| DOCX text · 5 paragraphs | 4.10 ms | 137.78 ms | 33.6× |
+| DOCX text · 5,001 paragraphs | 10.04 ms | 160.00 ms | 15.9× |
+| XLSX values · 20,010 cells | 14.98 ms | 155.43 ms | 10.4× |
+| PPTX text · 100 slides | 4.17 ms | 139.40 ms | 33.4× |
+| DOCX to HTML · 5 paragraphs | 4.21 ms | 147.99 ms | 35.2× |
+| Replace first paragraph and save · 5 paragraphs | 12.52 ms | 484.74 ms | 38.7× |
 
-Both tools read the same files. Output conventions differ. The HTML row measures generation only, excluding browser rendering. The edit row includes saving the file. [First-run timings, P95, raw samples and reproduction steps](bench/results/README.md)
+Both tools read the same files. Output conventions differ. The HTML row measures generation only, excluding browser rendering. The edit row includes saving the file. [First-run timings, P95, raw samples and reproduction steps](bench/results/main.md)
 
 ### Output checks
+
+**[36 external fixtures](bench/field)** produced 36 nonempty HTML outputs with this build and 35 with OfficeCLI. Across the 35 common successes, source text matches were 2,092/2,092 and 2,071/2,092 respectively. Of 21 checks targeting known gaps in 0.1.3, the old build passed 2, this build passed 21 and OfficeCLI passed 19. These checks do not measure pixel fidelity.
 
 - **Text and values.** Both tools matched the source XML on the four read fixtures after removing labels. These included 5,001 Word paragraphs, 20,010 Excel cells and 400 text paragraphs across 100 slides.
 - **Editing and rendering.** Five integration fixtures passed checks for selected features such as merged cells, date and currency formats, cross-sheet references, images and chart data. Edits preserved the contents of all unrelated package parts in those files.
 - **Package round trips.** With `dump --parts` and `replay`, all **794 uncompressed entries across 30 files** matched the originals byte for byte. This measures package content preservation, not visual equivalence.
 
-The same [presentation](bench/integration/review.pptx) rendered in Chrome at 800 × 650 shows one difference. office-blood labels the bars directly. OfficeCLI uses an axis and gridlines.
+These archived screenshots show version 0.1.3. The same [presentation](bench/integration/review.pptx) rendered in Chrome at 800 × 650 shows one difference. office-blood labels the bars directly. OfficeCLI uses an axis and gridlines.
 
 | office-blood | OfficeCLI |
 | --- | --- |
@@ -40,6 +42,8 @@ The same [presentation](bench/integration/review.pptx) rendered in Chrome at 800
 [Word preview](bench/previews/report.png) · [Excel preview](bench/previews/formats.png) · [All comparison fixtures](bench/integration) · [Known limitations](#format-support-and-limits)
 
 ## Install
+
+**Build main for PDF support and the latest preview improvements. The 0.1.3 archive predates these features.**
 
 The [0.1.3 release](https://github.com/reasonz/office-blood/releases/tag/v0.1.3) includes a macOS arm64 build for Apple Silicon. Download the archive and its checksum file into the same directory, then run the following commands.
 
@@ -53,15 +57,15 @@ The executable is ad hoc signed and has not been notarized by Apple. Other platf
 
 ## Build from source
 
-The build was tested with Blood 0.0.25 on macOS arm64. The repository includes a dependency lockfile and the fixtures used by the tests.
+The build was tested with Blood 0.0.26 on macOS arm64. The repository includes a dependency lockfile and the fixtures used by the tests.
 
 ~~~sh
 git clone https://github.com/reasonz/office-blood.git
 cd office-blood
-git checkout v0.1.3
+blood toolchain install 0.0.26
 blood check
 blood test
-blood build --release --opt=z --lto=full -o office-blood
+blood build office_blood.main --release --opt=z --lto=full -o office-blood
 ~~~
 
 ## Usage
@@ -110,7 +114,27 @@ The default `dump` output represents selected document content. It omits feature
 
 UTF-8 XML is stored as JSON strings and binary data as Base64. Repacking can change ZIP metadata and compression. A full export can contain hidden sheets, comments, author metadata and attachments. Review it before sharing.
 
-### MCP
+### PDF → Markdown
+
+~~~sh
+./office-blood read bench/pdf/example.pdf -o report.md
+./office-blood read bench/pdf/example.pdf -f text
+./office-blood info bench/pdf/example.pdf
+~~~
+
+PDF defaults to Markdown. Use `-f markdown` to select it explicitly. `info` returns JSON with page count, dimensions, rotation and per-page text flags. Conversion runs locally in-process without a separate PDFBlood installation. Use a sandbox with resource limits for untrusted files.
+
+### MCP and agents
+
+See the [agent instructions](skills/office-blood/SKILL.md). MCP returns content as text. Example `tools/call` parameters follow.
+
+~~~json
+{"name":"read_document","arguments":{"file":"/data/report.pdf","format":"markdown"}}
+~~~
+
+~~~json
+{"name":"document_info","arguments":{"file":"/data/report.pdf"}}
+~~~
 
 Run `./office-blood mcp` as a stdio subprocess. Configure the MCP client with an absolute path to the executable and `["mcp"]` as its arguments. The server exposes tools that can read and modify local files with the permissions of the running process.
 
@@ -118,11 +142,12 @@ Run `./office-blood mcp` as a stdio subprocess. Configure the MCP client with an
 
 | Format | Supported examples | Limitations |
 | --- | --- | --- |
+| PDF | Read-only text extraction, headings, links and selected tables | No OCR, password option or edits. Reading order and complex tables may differ. |
 | DOCX | Paragraphs, common character formatting, lists, hyperlinks, images and merged cells | Partial style inheritance and numbering. Complex fields, nested tables, floating objects and pagination may differ. |
 | XLSX | Multiple sheets, common number formats, selected conditional styles, A1 references, ranges and a subset of formulas | Existing cached values are retained. Changes to inputs may leave dependent caches stale. External workbooks and full Excel recalculation are unsupported. |
 | PPTX | Slide order, text, tables, notes extraction, images, basic shapes and placeholder geometry | Partial theme and layout support. Group transforms, cropping and animations are not fully reproduced. |
 
-HTML is a preview. Column charts support selected data sources. Excel drawings appear below the sheet. Creating a document from text supports fewer features than reading an existing package. Structural validation does not establish full Open XML schema conformance.
+HTML is a preview. Previews include selected headers, footnotes, cell comments, group transforms, column, bar, line and pie charts. Series may render separately. SmartArt and vector graphics can be incomplete. Excel drawings appear below the sheet. Creating a document from text supports fewer features than reading an existing package. Structural validation does not establish full Open XML schema conformance.
 
 ## Verification
 
@@ -137,3 +162,5 @@ The suite checks selected text, values, styles and edits against expected result
 ## License
 
 [Apache License 2.0](LICENSE)
+
+Distribute binaries with the [PDFBlood MIT license](vendor/pdfblood/LICENSE) · [Third-party notices](vendor/pdfblood/THIRD_PARTY.md)

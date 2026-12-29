@@ -1,0 +1,108 @@
+namespace office_blood.docx
+
+// Render each referenced story once. A continuous HTML page does not
+// repeat headers on page boundaries or know which page is odd/even.
+fn note_html(data: [u8], name: str, refs: Map<str,str>) -> str fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(data)
+    s.finish()
+    let out: str = ""
+    let active = false
+    let in_text = false
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if token.kind is .StartTag {
+                    if token.named(b,name) {
+                        let id = office_blood.attr_num(token.attr(b,"id"),b)
+                        let key = "${name}-${id}"
+                        let typ = office_blood.attr_str(token.attr(b,"type"),b)
+                        active = (typ.is_empty() || typ == "normal") && refs.lookup(key) is .Some(_)
+                        if active { out.push("<aside id='${key}'><sup>${id}</sup> ") }
+                    } else if token.named(b,"t") { in_text = true }
+                } else if token.kind is .Text && active && in_text {
+                    out.push(office_blood.html_esc(xml.decode(token.content(b))))
+                } else if token.kind is .EndTag {
+                    if token.named(b,"t") { in_text = false }
+                    if active && token.named(b,"p") { out.push("<br>") }
+                    if active && token.named(b,name) { active = false; out.push("</aside>\n") }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
+}
+
+pub fn document_html(a: zip.Archive, opts: zip.Options, blocks: Vec<Block>) -> str fails { xml.Error, zip.Error } {
+    let page = to_html(blocks)
+    let rels = "word/_rels/document.xml.rels"
+    if a.find(rels) is .None { return page }
+    let refs: Map<str,str> = Map.new()
+    let doc = xml.Scanner.new()
+    doc.push(a.bytes("word/document.xml",opts)?)
+    doc.finish()
+    loop {
+        match doc.next()? {
+            .Token { token } => {
+                let b = doc.buffer()
+                if token.kind is .StartTag | .EmptyTag {
+                    if token.named(b,"headerReference") || token.named(b,"footerReference") {
+                        let rid = office_blood.attr_str(token.attr(b,"id"),b)
+                        let v = office_blood.attr_str(token.attr(b,"type"),b)
+                        refs.insert(rid,v)
+                    } else if token.named(b,"footnoteReference") || token.named(b,"endnoteReference") {
+                        let typ = if token.named(b,"footnoteReference") { "footnote" } else { "endnote" }
+                        let id = office_blood.attr_num(token.attr(b,"id"),b)
+                        refs.insert("${typ}-${id}","yes")
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    let s = xml.Scanner.new()
+    s.push(a.bytes(rels,opts)?)
+    s.finish()
+    let headers: str = ""
+    let footers: str = ""
+    let notes: str = ""
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if !(token.kind is .StartTag | .EmptyTag) || !token.named(b,"Relationship") { continue }
+                if office_blood.attr_str(token.attr(b,"TargetMode"),b) == "External" { continue }
+                let typ = office_blood.attr_str(token.attr(b,"Type"),b)
+                let target = office_blood.attr_str(token.attr(b,"Target"),b)
+                let file = if target.starts_with("/word/") { target[6..].clone() } else { target.clone() }
+                let path = "word/${file}"
+                if file.contains("/") || a.find(path) is .None { continue }
+                if typ.ends_with("/footnotes") || typ.ends_with("/endnotes") {
+                    let key = if typ.ends_with("/footnotes") { "footnote" } else { "endnote" }
+                    let data = a.bytes(path,opts)?
+                    notes.push(note_html(data.view_of(),key,refs)?)
+                } else if typ.ends_with("/header") || typ.ends_with("/footer") {
+                    let rid = office_blood.attr_str(token.attr(b,"Id"),b)
+                    if refs.lookup(rid) is .None { continue }
+                    let links: Map<str,str> = Map.new()
+                    read_rels(a,opts,"word/_rels/${file}.rels",mut links)?
+                    let bytes = a.bytes(path,opts)?
+                    let parts = parse_links(bytes.view_of(),links)?
+                    let html = to_html(parts)
+                    let start = html.find("<body>") ?? html.len()
+                    let end = html.find("</body>") ?? 0
+                    if end <= start+6 { continue }
+                    let inner = html[start+6..end].trim()
+                    if inner.is_empty() || inner == "<p></p>" { continue }
+                    let variant = office_blood.xml_esc_attr(refs.lookup(rid) ?? "")
+                    if typ.ends_with("/header") { headers.push("<header data-type=\"${variant}\">${inner}</header>\n") }
+                    else { footers.push("<footer data-type=\"${variant}\">${inner}</footer>\n") }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    page.replace("<body>","<body>${headers}").replace("</body>","${notes}${footers}</body>")
+}

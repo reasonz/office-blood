@@ -1,0 +1,308 @@
+namespace pdfblood
+
+pub fn put_number(mut out: Vec<u8>, v: f64) {
+    if !std.f64.is_finite(v) {
+        put_int(mut out, 0)
+        return
+    }
+    let size = std.f64.abs(v)
+    if size < 1000000000000000.0 && v == v.to_i64().to_f64() {
+        put_int(mut out, v.to_i64())
+        return
+    }
+    put_gap(mut out)
+    let s: str = ""
+    std.text.push_f64_shortest(mut s, v)
+    if s.contains("e") || s.contains("E") {
+        s = ""
+        if size < 1.0 {
+            std.text.push_f64_trimmed(mut s, v, 18)
+        } else {
+            std.text.push_f64(mut s, v, 0)
+        }
+    }
+    // without a point it would be read as an integer, and be too large for one
+    if size >= 1000000000000000.0 && !s.contains(".") {
+        s.push(".0")
+    }
+    put(mut out, s)
+}
+
+pub struct NamedPlace {
+    /// Its name, a name or a string of the document, and where it leads.
+    name: u32
+    place: u32
+    /// It leads to a page that is not copied. So it is until the page is asked for.
+    lost: bool = true
+    /// Its name in the new file.
+    renamed: Option<Vec<u8>> = Option.None
+}
+
+priv fn last_ones(o: Objects, h: u32) -> Vec<bool> {
+    let n = o.dict_len(h)
+    let out: Vec<bool> = Vec.filled(n, true)
+    if n <= FEW_ENTRIES {
+        for i in 0..n {
+            let key = o.dict_key(h, i)
+            for k in i + 1..n {
+                if std.bytes.eq(key, o.dict_key(h, k)) {
+                    out[i] = false
+                    break
+                }
+            }
+        }
+        return out
+    }
+    let order = sorted_order(n) { a, b => std.bytes.cmp(o.dict_key(h, a), o.dict_key(h, b)) is .Greater }
+    for i in 1..n {
+        if std.bytes.eq(o.dict_key(h, order[i - 1]), o.dict_key(h, order[i])) {
+            out[order[i - 1]] = false
+        }
+    }
+    out
+}
+
+priv fn push_text(mut out: Vec<u8>, s: str) {
+    push_all(mut out, std.bytes.of_str(s).view_of())
+}
+
+pub fn shown_path(path: std.path.OsPath) -> str {
+    printable(path.view_of(), true)
+}
+
+priv fn place_of(text: [u8], what: [u8], from: u64) -> Option<u64> {
+    let at = from
+    while what.len() > 0 && at + what.len() <= text.len() {
+        if text[at] == what[0] && same(text[at..at + what.len()], what) {
+            return .Some(at)
+        }
+        at += 1
+    }
+    .None
+}
+
+priv fn starts(line: [u8], with: str) -> bool {
+    if line.len() < with.len() {
+        return false
+    }
+    for i in 0..with.len() {
+        if line[i] != with.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn whole_before(b: [u8], at: u64) -> u64 {
+    if at >= b.len() {
+        return b.len()
+    }
+    let k = at
+    while k > 0 && b[k] >= 0x80 && b[k] < 0xc0 {
+        k -= 1
+    }
+    k
+}
+
+priv fn same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+pub fn parts_path(b: u8) -> bool {
+    b == '/' || (b == '\\' && std.os.target() is .Windows)
+}
+
+pub fn select_pages(items: Vec<PageItem>, count: u64) -> Vec<u64> fails { PdfError } {
+    let out: Vec<u64> = []
+    if items.len() == 0 {
+        for i in 0..count {
+            out.push(i)
+        }
+        return out
+    }
+    for item in items {
+        let first = if item.first == 0 { count } else { item.first }
+        let last = if item.last == 0 { count } else { item.last }
+        if first > count || last > count {
+            fail PdfError.new(.BadPageRange, "page range past the end: the document has $count pages")
+        }
+        if first > last {
+            fail PdfError.new(.BadPageRange, "the page range is reversed")
+        }
+        if out.len() + (last - first + 1) > 1_000_000 {
+            fail PdfError.new(.BadPageRange, "the page range selects too many pages")
+        }
+        for p in first - 1..last {
+            out.push(p)
+        }
+    }
+    out
+}
+
+priv fn page_words(pages: [u64]) -> str {
+    let list = page_list(pages, true)
+    let n = pages.len()
+    if n == 1 {
+        return "page $list"
+    }
+    if list.len() > PAGE_LIST_BYTES {
+        return "$n pages, $list and more"
+    }
+    "pages $list"
+}
+
+pub fn put_int(mut out: Vec<u8>, v: i64) {
+    put_gap(mut out)
+    if v < 0 {
+        out.push('-')
+        // the smallest number has no opposite
+        put_digits(mut out, (0 - (v + 1)).to_u64() + 1)
+    } else {
+        put_digits(mut out, v.to_u64())
+    }
+}
+
+priv fn page_list(pages: [u64], cut: bool) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < pages.len() {
+        let j = i
+        while j + 1 < pages.len() && pages[j + 1] == pages[j] + 1 {
+            j += 1
+        }
+        if i > 0 {
+            out.push(",")
+        }
+        let first = pages[i]
+        let last = pages[j]
+        out.push(if first == last { "$first" } else { "$first-$last" })
+        i = j + 1
+        if cut && out.len() > PAGE_LIST_BYTES && i < pages.len() {
+            return out
+        }
+    }
+    out
+}
+const FEW_ENTRIES: u64 = 24
+
+priv fn put_gap(mut out: Vec<u8>) {
+    let n = out.len()
+    // after the empty name, which is a slash alone, anything would become part of it
+    if n > 0 && (!is_delimiter(out[n - 1]) || out[n - 1] == '/') && !is_space(out[n - 1]) {
+        out.push(' ')
+    }
+}
+
+pub fn put(mut out: Vec<u8>, text: str) {
+    for i in 0..text.len() {
+        out.push(text.byte(i))
+    }
+}
+const PAGE_LIST_BYTES: u64 = 200
+
+priv fn put_digits(mut out: Vec<u8>, v: u64) {
+    if v >= 10 {
+        put_digits(mut out, v / 10)
+    }
+    out.push('0' + (v % 10).to_u8())
+}
+
+pub fn Document.places_in(doc: Document, pairs: Vec<(u32, u32)>) -> Vec<NamedPlace> {
+    let out: Vec<NamedPlace> = []
+    // the order of the file decides between two of one name
+    for i in sorted_order(pairs.len(), { a, b => std.bytes.cmp(doc.objs.bytes(pairs[a].0), doc.objs.bytes(pairs[b].0)) is .Greater }) {
+        let p = pairs[i]
+        let n = out.len()
+        if n == 0 || !std.bytes.eq(doc.objs.bytes(out[n - 1].name), doc.objs.bytes(p.0)) {
+            out.push(NamedPlace { name: p.0, place: p.1 })
+        }
+    }
+    out
+}
+
+pub fn Document.tree_pairs(mut doc: Document, root: u32, kind: str) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    if root == 0 {
+        return out
+    }
+    let seen: Map<u32, bool> = []
+    let stack: Vec<(u32, u64)> = [(root, 0)]
+    let nodes: u64 = 0
+    while (try stack.pop()).ok() is .Some(top) {
+        let node = doc.objs.node(top.0)
+        if node.kind == .Ref {
+            if seen.contains(node.a) {
+                continue
+            }
+            seen.insert(node.a, true)
+        }
+        nodes += 1
+        if nodes > MOST_TREE_NODES || out.len() > MOST_TREE_NODES || top.1 > MOST_TREE_DEPTH {
+            doc.limit_hits += 1
+            break
+        }
+        let dict = doc.resolve(top.0)
+        let pairs = doc.get(dict, kind)
+        for i in 0..doc.objs.array_len(pairs) / 2 {
+            let key = doc.item(pairs, 2 * i)
+            out.push((key, doc.objs.item(pairs, 2 * i + 1)))
+        }
+        let kids = doc.get(dict, "Kids")
+        let k = doc.objs.array_len(kids)
+        while k > 0 {
+            k -= 1
+            stack.push((doc.objs.item(kids, k), top.1 + 1))
+        }
+    }
+    out
+}
+
+pub fn Document.bookmarks(mut doc: Document) -> Vec<FoundMark> {
+    let out: Vec<FoundMark> = []
+    let seen: Vec<bool> = Vec.filled(doc.xref.len(), false)
+    let catalog = doc.catalog()
+    let top = doc.get(catalog, "Outlines")
+    // what comes next: a handle, the bookmark above it, and its depth
+    let stack: Vec<(u32, u32, u32)> = [(doc.objs.lookup(top, "First"), 0, 1)]
+    while (try stack.pop()).ok() is .Some(next) {
+        let node = doc.objs.node(next.0)
+        if node.kind == .Ref {
+            if node.a.to_u64() >= seen.len() || seen[node.a.to_u64()] {
+                continue
+            }
+            seen[node.a.to_u64()] = true
+        }
+        let dict = doc.resolve(next.0)
+        if doc.objs.kind(dict) != .Dict {
+            continue
+        }
+        if out.len() >= MOST_BOOKMARKS || next.2.to_u64() > MOST_BOOKMARK_DEPTH {
+            doc.limit_hits += 1
+            continue
+        }
+        out.push(FoundMark { dict, parent: next.1, depth: next.2 })
+        stack.push((doc.objs.lookup(dict, "Next"), next.1, next.2))
+        stack.push((doc.objs.lookup(dict, "First"), out.len().to_u32(), next.2 + 1))
+    }
+    out
+}
+
+
+pub struct FoundMark {
+    dict: u32
+    /// The one above it, from 1; 0 at the top.
+    parent: u32
+    depth: u32
+}
+const MOST_BOOKMARKS: u64 = 1_000_000
+const MOST_BOOKMARK_DEPTH: u64 = 200
+const MOST_TREE_NODES: u64 = 1_000_000
+const MOST_TREE_DEPTH: u64 = 100

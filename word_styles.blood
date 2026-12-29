@@ -83,13 +83,21 @@ fn numbering_map(data: [u8], mut dict: Map<str,str>) fails { xml.Error } {
                 if token.kind is .StartTag | .EmptyTag {
                     if token.named(b,"abstractNum") { abstract_id = office_blood.attr_str(token.attr(b,"abstractNumId"),b) }
                     else if token.named(b,"lvl") { level = office_blood.attr_str(token.attr(b,"ilvl"),b) }
-                    else if token.named(b,"numFmt") && !abstract_id.is_empty() {
+                    else if token.named(b,"lvlOverride") { level = office_blood.attr_str(token.attr(b,"ilvl"),b) }
+                    else if token.named(b,"startOverride") || token.named(b,"start") {
+                        let v = office_blood.attr_str(token.attr(b,"val"),b)
+                        if !num.is_empty() { dict.insert("start:${num}:${level}",v) }
+                        else { dict.insert("initial:${abstract_id}:${level}",v) }
+                    } else if token.named(b,"numFmt") && !num.is_empty() {
+                        dict.insert("override:${num}:${level}",office_blood.attr_str(token.attr(b,"val"),b))
+                    } else if token.named(b,"numFmt") && !abstract_id.is_empty() {
                         dict.insert("fmt:${abstract_id}:${level}",office_blood.attr_str(token.attr(b,"val"),b))
                     } else if token.named(b,"num") { num = office_blood.attr_str(token.attr(b,"numId"),b) }
                     else if token.named(b,"abstractNumId") && !num.is_empty() {
                         dict.insert("abstract:${num}",office_blood.attr_str(token.attr(b,"val"),b))
                     }
-                } else if token.kind is .EndTag && token.named(b,"abstractNum") { abstract_id = "" }
+                } else if token.kind is .EndTag && token.named(b,"num") { num = "" }
+                else if token.kind is .EndTag && token.named(b,"abstractNum") { abstract_id = "" }
             },
             .NeedMore | .Eof => break,
         }

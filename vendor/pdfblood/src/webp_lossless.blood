@@ -1,0 +1,795 @@
+// The lossless half of WebP (RFC 9649, section 3): prefix codes that change from place to place, copies of what came before, and up to
+// four steps that are undone at the end. The same serves for the opacity of lossy pictures.
+namespace pdfblood.webp
+
+/// Reads bits, the lowest of each byte first. Past the end come zeros, which `beyond` counts.
+priv struct Flow {
+    at: u64 = 0
+    value: u64 = 0
+    have: u64 = 0
+    beyond: u64 = 0
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Flow.fill(mut b: Flow, d: [u8]) {
+    if b.at + 8 <= d.len() {
+        b.value |= std.bytes.load_u64_le(d, b.at) << b.have
+        let more = (63 - b.have) >> 3
+        b.at += more
+        b.have += more * 8
+    } else {
+        b.fill_slowly(d)
+    }
+}
+
+@inline(never)
+priv fn Flow.fill_slowly(mut b: Flow, d: [u8]) {
+    // what the quick way left above the bits it counted
+    b.value &= (1u64 << b.have) - 1
+    while b.have <= 55 {
+        if b.at < d.len() {
+            b.value |= d[b.at].to_u64() << b.have
+            b.at += 1
+        } else {
+            b.beyond += 8
+        }
+        b.have += 8
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Flow.take(mut b: Flow, d: [u8], n: u64) -> u32 {
+    if b.have < n {
+        b.fill(d)
+    }
+    let v = b.value & ((1u64 << n) - 1)
+    b.value >>= n
+    b.have -= n
+    v.to_u32()
+}
+
+/// Whether bits were used that are not there.
+@inline
+priv fn Flow.is_over(b: Flow) -> bool {
+    b.beyond > b.have
+}
+
+/// Where a prefix code lies in `Lossless.codes`. An entry is a symbol times 16 and the length of its code; for codes longer than
+/// `QUICK` bits it is the place of a second table and `QUICK` plus the number of bits that choose in it.
+@derive(Copy)
+priv struct Code {
+    at: u32 = 0
+    /// One less than the size of its first table.
+    mask: u32 = 0
+}
+
+priv const QUICK: u64 = 8
+
+/// The five codes of a part of the picture: green with lengths and cached colours, red, blue, opacity, and distances.
+@derive(Copy)
+priv struct Group {
+    green: Code
+    red: Code
+    blue: Code
+    alpha: Code
+    distance: Code
+    /// Red, blue and opacity are always the same: `rest` holds them.
+    flat: bool = false
+    rest: u32 = 0
+}
+
+priv const STEP_PREDICT: u32 = 0
+priv const STEP_COLOR: u32 = 1
+priv const STEP_GREEN: u32 = 2
+priv const STEP_INDEX: u32 = 3
+
+/// A step that is undone after the pixels are read.
+priv struct Step {
+    kind: u32
+    /// The width of the picture it gives, and the size of its squares or of its bundles as a power of two.
+    width: u64
+    bits: u64
+    data: Vec<u32>
+}
+
+priv struct Lossless {
+    flow: Flow = Flow {}
+    codes: Vec<u16> = []
+    lengths: Vec<u8> = []
+}
+
+/// Green has the values of a byte, the codes of lengths and then the cached colours.
+priv const LENGTH_CODES: u32 = 24
+priv const DISTANCE_CODES: u64 = 40
+priv const LENGTHS_ORDER: [u8; 19] = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+/// Short distances stand for near places, in two numbers each: how far to the left, plus 8, and how many rows up.
+priv const NEAR_LEFT: [u8; 120] = [
+    8, 9, 9, 7, 8, 10, 9, 7, 10, 6, 10, 6, 8, 11, 9, 7, 11, 5, 10, 6, 11, 5, 8, 12, 9, 7, 12, 4, 11, 5, 10, 6, 12, 4, 8, 11, 5, 12, 4, 13,
+    9, 7, 13, 3, 10, 6, 13, 3, 12, 4, 11, 5, 13, 3, 8, 14, 9, 7, 14, 2, 10, 6, 14, 2, 12, 4, 13, 3, 11, 5, 14, 2, 8, 15, 9, 7, 13, 3, 15, 1,
+    12, 4, 14, 2, 10, 6, 15, 1, 11, 5, 15, 1, 13, 3, 14, 2, 16, 12, 4, 15, 1, 16, 16, 14, 2, 16, 13, 3, 15, 1, 16, 14, 2, 15, 1, 16, 15, 1, 16, 16,
+]
+priv const NEAR_UP: [u8; 120] = [
+    1, 0, 1, 1, 2, 0, 2, 2, 1, 1, 2, 2, 3, 0, 3, 3, 1, 1, 3, 3, 2, 2, 4, 0, 4, 4, 1, 1, 3, 3, 4, 4, 2, 2, 5, 4, 4, 3, 3, 0,
+    5, 5, 1, 1, 5, 5, 2, 2, 4, 4, 5, 5, 3, 3, 6, 0, 6, 6, 1, 1, 6, 6, 2, 2, 5, 5, 4, 4, 6, 6, 3, 3, 7, 0, 7, 7, 5, 5, 1, 1,
+    6, 6, 4, 4, 7, 7, 2, 2, 7, 7, 3, 3, 6, 6, 5, 5, 0, 7, 7, 4, 4, 1, 2, 6, 6, 3, 7, 7, 5, 5, 4, 7, 7, 6, 6, 5, 7, 7, 6, 7,
+]
+
+/// Appends the tables for `lengths` to `codes`. None when the lengths are not those of a whole prefix code.
+@overflow(wrap)
+priv fn put_code(lengths: [u8], mut codes: Vec<u16>) -> Option<Code> {
+    let count: [u32; 16] = [0u32; 16]
+    let only: u64 = 0
+    for i in 0..lengths.len() {
+        let n = (lengths[i] & 15).to_u64()
+        count[n] += 1
+        if n != 0 {
+            only = i
+        }
+    }
+    let at = codes.len()
+    let used = lengths.len().to_u32() - count[0]
+    if used == 0 {
+        return .None
+    }
+    if used == 1 {
+        // it takes no bits
+        codes.push((only << 4).to_u16())
+        return .Some(Code { at: at.to_u32(), mask: 0 })
+    }
+    let next: [u32; 16] = [0u32; 16]
+    let code: u32 = 0
+    let left: u32 = 1 << 15
+    let longest: u64 = 0
+    for n in 1u64..16 {
+        code = (code + if n > 1 { count[n - 1] } else { 0 }) << 1
+        next[n] = code
+        let part = count[n] << (15 - n).to_u32()
+        if part > left {
+            return .None
+        }
+        left -= part
+        if count[n] != 0 {
+            longest = n
+        }
+    }
+    if left != 0 {
+        return .None
+    }
+    let root = std.num.min(longest, QUICK)
+    let mask = (1u64 << root) - 1
+    for _ in 0..mask + 1 {
+        codes.push(0)
+    }
+    if longest > QUICK {
+        // the longest code behind each beginning tells the size of the second tables
+        let most: [u8; 256] = [0u8; 256]
+        let first = next
+        for i in 0..lengths.len() {
+            let n = lengths[i].to_u64()
+            if n > QUICK {
+                let turned = std.u32.reverse_bits(first[n]) >> (32 - n).to_u32()
+                first[n] += 1
+                let k = (turned & 255).to_u64()
+                most[k] = std.num.max(most[k], lengths[i])
+            }
+        }
+        for k in 0u64..256 {
+            if most[k] != 0 {
+                let more = most[k].to_u64() - QUICK
+                let place = codes.len() - at
+                if place > 4095 {
+                    return .None
+                }
+                codes[at + k] = (place << 4 | QUICK + more).to_u16()
+                for _ in 0..1u64 << more {
+                    codes.push(0)
+                }
+            }
+        }
+    }
+    for i in 0..lengths.len() {
+        let n = lengths[i].to_u64()
+        if n == 0 {
+            continue
+        }
+        let turned = (std.u32.reverse_bits(next[n]) >> (32 - n).to_u32()).to_u64()
+        next[n] += 1
+        if n <= QUICK {
+            let entry = (i << 4 | n).to_u16()
+            let k = turned
+            while k <= mask {
+                codes[at + k] = entry
+                k += 1u64 << n
+            }
+        } else {
+            let link = codes[at + (turned & 255)].to_u64()
+            let size = 1u64 << ((link & 15) - QUICK)
+            let entry = (i << 4 | n - QUICK).to_u16()
+            let k = turned >> QUICK
+            while k < size {
+                codes[at + (link >> 4) + k] = entry
+                k += 1u64 << (n - QUICK)
+            }
+        }
+    }
+    .Some(Code { at: at.to_u32(), mask: mask.to_u32() })
+}
+
+/// The next symbol; at least 15 bits have to be there.
+@inline(always)
+@overflow(wrap)
+priv fn Flow.symbol(mut b: Flow, codes: [u16], c: Code) -> u32 {
+    let e = codes[(c.at + (b.value.to_u32() & c.mask)).to_u64()].to_u32()
+    let n = (e & 15).to_u64()
+    if n > QUICK {
+        b.value >>= QUICK
+        b.have -= QUICK
+        e = codes[(c.at + (e >> 4)).to_u64() + (b.value & ((1u64 << (n - QUICK)) - 1))].to_u32()
+        n = (e & 15).to_u64()
+    }
+    b.value >>= n
+    b.have -= n
+    e >> 4
+}
+
+/// Reads a prefix code for `size` symbols (3.7.2.1). Without `keep` nothing uses it and no table is made.
+priv fn Lossless.read_code(mut s: Lossless, d: [u8], size: u64, keep: bool) -> Option<Code> {
+    s.lengths.clear()
+    s.lengths.resize_u8(size, 0)
+    if s.flow.take(d, 1) == 1 {
+        let two = s.flow.take(d, 1) == 1
+        let wide = s.flow.take(d, 1) == 1
+        let a = s.flow.take(d, if wide { 8 } else { 1 }).to_u64()
+        let b = if two { s.flow.take(d, 8).to_u64() } else { a }
+        // one beyond the last symbol counts for nothing
+        for i in [a, b] {
+            if i < size {
+                s.lengths[i] = 1
+            }
+        }
+    } else {
+        let small: [u8; 19] = [0u8; 19]
+        let given = s.flow.take(d, 4).to_u64() + 4
+        for i in 0..given {
+            small[LENGTHS_ORDER[i].to_u64()] = s.flow.take(d, 3).to_u8()
+        }
+        let start = s.codes.len()
+        let own = put_code(small[0..19], mut s.codes)?
+        let left = size
+        if s.flow.take(d, 1) == 1 {
+            let bits = 2 + 2 * s.flow.take(d, 3).to_u64()
+            left = 2 + s.flow.take(d, bits).to_u64()
+            if left > size {
+                return .None
+            }
+        }
+        let i: u64 = 0
+        let last: u8 = 8
+        while i < size && left > 0 {
+            left -= 1
+            if s.flow.have < 24 {
+                s.flow.fill(d)
+            }
+            let n = s.flow.symbol(s.codes.view_of(), own)
+            if n < 16 {
+                s.lengths[i] = n.to_u8()
+                i += 1
+                if n != 0 {
+                    last = n.to_u8()
+                }
+                continue
+            }
+            let times = if n == 16 { 3 + s.flow.take(d, 2) } else if n == 17 { 3 + s.flow.take(d, 3) } else { 11 + s.flow.take(d, 7) }
+            if i + times.to_u64() > size {
+                return .None
+            }
+            if n == 16 {
+                for k in i..i + times.to_u64() {
+                    s.lengths[k] = last
+                }
+            }
+            i += times.to_u64()
+        }
+        s.codes.truncate(start)
+    }
+    if s.flow.is_over() {
+        return .None
+    }
+    if keep { put_code(s.lengths.view_of(), mut s.codes) } else { .Some(Code {}) }
+}
+
+priv fn up(n: u64, bits: u64) -> u64 {
+    (n + (1u64 << bits) - 1) >> bits
+}
+
+/// Reads `w` by `h` pixels: of the picture itself, `main`, as many as there are; of a small one that belongs to a step, all or none.
+priv fn Lossless.read_pixels(mut s: Lossless, d: [u8], w: u64, h: u64, main: bool) -> Option<Vec<u32>> {
+    let cache_bits: u64 = 0
+    if s.flow.take(d, 1) == 1 {
+        cache_bits = s.flow.take(d, 4).to_u64()
+        if cache_bits < 1 || cache_bits > 11 {
+            return .None
+        }
+    }
+    // which group of codes holds in which square
+    let squares: Vec<u32> = []
+    let square_bits: u64 = 0
+    let count: u64 = 1
+    let used: Vec<bool> = [true]
+    if main && s.flow.take(d, 1) == 1 {
+        square_bits = s.flow.take(d, 3).to_u64() + 2
+        squares = s.read_pixels(d, up(w, square_bits), up(h, square_bits), false)?
+        for i in 0..squares.len() {
+            squares[i] = squares[i] >> 8 & 0xffff
+            count = std.num.max(count, squares[i].to_u64() + 1)
+        }
+        used = Vec.filled(count, false)
+        for v in squares {
+            used[v.to_u64()] = true
+        }
+    }
+    let start = s.codes.len()
+    let groups: Vec<Group> = []
+    let greens = 256 + LENGTH_CODES.to_u64() + if cache_bits > 0 { 1u64 << cache_bits } else { 0 }
+    for i in 0..count {
+        let g = Group { green: Code {}, red: Code {}, blue: Code {}, alpha: Code {}, distance: Code {} }
+        g.green = s.read_code(d, greens, used[i])?
+        g.red = s.read_code(d, 256, used[i])?
+        g.blue = s.read_code(d, 256, used[i])?
+        g.alpha = s.read_code(d, 256, used[i])?
+        g.distance = s.read_code(d, DISTANCE_CODES, used[i])?
+        if used[i] && g.red.mask == 0 && g.blue.mask == 0 && g.alpha.mask == 0 {
+            g.flat = true
+            g.rest = (s.codes[g.alpha.at.to_u64()].to_u32() >> 4) << 24 | (s.codes[g.red.at.to_u64()].to_u32() >> 4) << 16 | s.codes[g.blue.at.to_u64()].to_u32() >> 4
+        }
+        groups.push(g)
+    }
+    let out: Vec<u32> = []
+    let good = s.read_coded(d, w, h, cache_bits, squares, square_bits, groups, mut out)
+    s.codes.truncate(start)
+    if good || main { .Some(out) } else { .None }
+}
+
+/// The pixels themselves (3.7.2.3). False when some are missing.
+@overflow(wrap)
+priv fn Lossless.read_coded(mut s: Lossless, d: [u8], w: u64, h: u64, cache_bits: u64, squares: Vec<u32>, square_bits: u64, groups: Vec<Group>, mut out: Vec<u32>) -> bool {
+    let codes = s.codes.view_of()
+    let all: [Group] = groups.view_of()
+    let b = s.flow
+    let total = w * h
+    out.clear()
+    out.reserve(total)
+    // colours that came by, by a number made of the colour (3.6.2.3); they go in when somebody asks
+    let cache: Vec<u32> = Vec.filled(if cache_bits > 0 { 1u64 << cache_bits } else { 1 }, 0)
+    let cache_shift: u32 = 32 - cache_bits.to_u32()
+    let cached: u64 = 0
+    let across = up(w, square_bits)
+    let square_mask: u64 = if squares.len() > 0 { (1u64 << square_bits) - 1 } else { ~0u64 }
+    let x: u64 = 0
+    let y: u64 = 0
+    let g = all[0]
+    let good = true
+    while out.len() < total {
+        if x & square_mask == 0 && squares.len() > 0 {
+            g = all[squares[(y >> square_bits) * across + (x >> square_bits)].to_u64()]
+        }
+        if b.have < 45 {
+            b.fill(d)
+        }
+        let c = b.symbol(codes, g.green)
+        if c < 256 {
+            if g.flat {
+                out.push(g.rest | c << 8)
+            } else {
+                let red = b.symbol(codes, g.red)
+                let blue = b.symbol(codes, g.blue)
+                if b.have < 15 {
+                    b.fill(d)
+                }
+                out.push(b.symbol(codes, g.alpha) << 24 | red << 16 | c << 8 | blue)
+            }
+            x += 1
+            if x == w {
+                x = 0
+                y += 1
+                if b.is_over() && out.len() < total {
+                    good = false
+                    break
+                }
+            }
+            continue
+        }
+        if b.is_over() {
+            good = false
+            break
+        }
+        if c >= 256 + LENGTH_CODES {
+            for i in cached..out.len() {
+                cache[(out[i] * 0x1e35a7bdu32 >> cache_shift).to_u64()] = out[i]
+            }
+            cached = out.len()
+            out.push(cache[(c - 256 - LENGTH_CODES).to_u64()])
+            x += 1
+            if x == w {
+                x = 0
+                y += 1
+            }
+            continue
+        }
+        let len = b.amount(d, c - 256)
+        if b.have < 15 {
+            b.fill(d)
+        }
+        let far = b.amount(d, b.symbol(codes, g.distance))
+        if far > 120 {
+            far -= 120
+        } else {
+            let left = NEAR_LEFT[far - 1].to_i64() - 8 + NEAR_UP[far - 1].to_i64() * w.to_i64()
+            far = if left < 1 { 1 } else { left.to_u64() }
+        }
+        if far > out.len() || len > total - out.len() || b.is_over() {
+            good = false
+            break
+        }
+        let from = out.len() - far
+        for i in from..from + len {
+            out.push(out[i])
+        }
+        x += len
+        while x >= w {
+            x -= w
+            y += 1
+        }
+        if x & square_mask != 0 && squares.len() > 0 {
+            g = all[squares[(y >> square_bits) * across + (x >> square_bits)].to_u64()]
+        }
+    }
+    good = good && !b.is_over()
+    s.flow = b
+    good
+}
+
+/// A length or a distance from its code (3.6.2.2).
+@inline
+@overflow(wrap)
+priv fn Flow.amount(mut b: Flow, d: [u8], code: u32) -> u64 {
+    if code < 4 {
+        return code.to_u64() + 1
+    }
+    let more = ((code - 2) >> 1).to_u64()
+    ((2 + (code & 1).to_u64()) << more) + b.take(d, more).to_u64() + 1
+}
+
+pub struct Pixels {
+    /// Red, green and blue as bytes, when the last thing to do was to look each pixel up; `list` is empty then, and all are opaque.
+    colors: Vec<u8> = []
+    /// Opacity, red, green and blue from the high byte to the low one.
+    list: Vec<u32>
+    /// How many rows from the top were read; the others are clear.
+    rows: u64
+}
+
+/// The size that the stream says it has.
+pub fn lossless_size(d: [u8]) -> Option<(u32, u32)> {
+    if d.len() < 5 || d[0] != 0x2f || d[4] >> 5 != 0 {
+        return .None
+    }
+    let v = std.bytes.load_u32_le(d, 1)
+    .Some(((v & 0x3fff) + 1, (v >> 14 & 0x3fff) + 1))
+}
+
+/// Reads the pixels of a stream that begins behind its size. None when there are none.
+pub fn read_lossless(d: [u8], w: u64, h: u64) -> Option<Pixels> {
+    let s = Lossless {}
+    let steps: Vec<Step> = []
+    let width = w
+    let seen: u32 = 0
+    while s.flow.take(d, 1) == 1 {
+        let kind = s.flow.take(d, 2)
+        if seen >> kind & 1 == 1 {
+            return .None
+        }
+        seen |= 1u32 << kind
+        let step = Step { kind, width, bits: 0, data: [] }
+        if kind == STEP_INDEX {
+            let n = s.flow.take(d, 8).to_u64() + 1
+            step.data = s.read_pixels(d, n, 1, false)?
+            for i in 1..n {
+                step.data[i] = add_pixels(step.data[i], step.data[i - 1])
+            }
+            // an index beyond the colours is clear
+            while step.data.len() < 256 {
+                step.data.push(0)
+            }
+            step.bits = if n <= 2 { 3 } else if n <= 4 { 2 } else if n <= 16 { 1 } else { 0 }
+            width = up(width, step.bits)
+        } else if kind != STEP_GREEN {
+            step.bits = s.flow.take(d, 3).to_u64() + 2
+            step.data = s.read_pixels(d, up(width, step.bits), up(h, step.bits), false)?
+        }
+        steps.push(move step)
+    }
+    let list = s.read_pixels(d, width, h, true)?
+    let rows = list.len() / width
+    if rows == 0 {
+        return .None
+    }
+    list.truncate(rows * width)
+    while steps.len() > 0 {
+        let step = steps.pop() ?? Step { kind: STEP_GREEN, width, bits: 0, data: [] }
+        match step.kind {
+            STEP_PREDICT => undo_predict(step, rows, mut list)
+            STEP_COLOR => undo_color(step, rows, mut list)
+            STEP_GREEN => undo_green(mut list)
+            _ => {
+                if steps.len() == 0 && colors_of(step, rows, list) is .Some(colors) {
+                    return .Some(Pixels { colors, list: [], rows })
+                }
+                list = undo_index(step, rows, list)
+            }
+        }
+    }
+    .Some(Pixels { list, rows })
+}
+
+/// Adds the four parts of two pixels, each by itself.
+@inline(always)
+@overflow(wrap)
+priv fn add_pixels(a: u32, b: u32) -> u32 {
+    ((a & 0xff00ff00) + (b & 0xff00ff00)) & 0xff00ff00 | ((a & 0x00ff00ff) + (b & 0x00ff00ff)) & 0x00ff00ff
+}
+
+/// The average of each part, rounded down.
+@inline(always)
+@overflow(wrap)
+priv fn between(a: u32, b: u32) -> u32 {
+    ((a ^ b) >> 1 & 0x7f7f7f7f) + (a & b)
+}
+
+@inline(always)
+priv fn part(v: u32, k: u32) -> i32 {
+    (v >> k & 255).to_i32()
+}
+
+@inline(always)
+priv fn byte_of(v: i32) -> u32 {
+    if v < 0 { 0 } else if v > 255 { 255 } else { v.to_u32() }
+}
+
+/// Left or top, whichever is nearer to left + top - corner.
+@inline(always)
+@overflow(wrap)
+priv fn nearer(left: u32, top: u32, corner: u32) -> u32 {
+    let to_left: i32 = 0
+    let to_top: i32 = 0
+    for k in [0u32, 8, 16, 24] {
+        // how far the guess is from the left is how far the top is from the corner
+        to_left += std.i32.abs(part(top, k) - part(corner, k))
+        to_top += std.i32.abs(part(left, k) - part(corner, k))
+    }
+    if to_left < to_top { left } else { top }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn whole_slope(left: u32, top: u32, corner: u32) -> u32 {
+    let out: u32 = 0
+    for k in [0u32, 8, 16, 24] {
+        out |= byte_of(part(left, k) + part(top, k) - part(corner, k)) << k
+    }
+    out
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn half_slope(middle: u32, corner: u32) -> u32 {
+    let out: u32 = 0
+    for k in [0u32, 8, 16, 24] {
+        let m = part(middle, k)
+        out |= byte_of(m + (m - part(corner, k)) / 2) << k
+    }
+    out
+}
+
+/// Each pixel was written as what is left when a guess from its neighbours is taken away (3.5.1).
+@overflow(wrap)
+priv fn undo_predict(s: Step, rows: u64, mut p: [u32]) {
+    let w = s.width
+    let across = up(w, s.bits)
+    p[0] = add_pixels(p[0], 0xff000000)
+    for x in 1..w {
+        p[x] = add_pixels(p[x], p[x - 1])
+    }
+    for y in 1..rows {
+        let row = y * w
+        p[row] = add_pixels(p[row], p[row - w])
+        let x: u64 = 1
+        while x < w {
+            let k = x >> s.bits
+            let mode = s.data[(y >> s.bits) * across + k] >> 8 & 15
+            let end = std.num.min(w, (k + 1) << s.bits)
+            predict_run(mut p, row + x, row + end, w, mode)
+            x = end
+        }
+    }
+}
+
+/// The pixels `from..to` of one row, none of them the first. The one above and to the right of the last in a row is the first of its
+/// own row, which is just where it lies.
+@overflow(wrap)
+priv fn predict_run(mut p: [u32], from: u64, to: u64, w: u64, mode: u32) {
+    let left = p[from - 1]
+    match mode {
+        1 => for i in from..to {
+            left = add_pixels(p[i], left)
+            p[i] = left
+        }
+        2 => for i in from..to {
+            p[i] = add_pixels(p[i], p[i - w])
+        }
+        3 => for i in from..to {
+            p[i] = add_pixels(p[i], p[i - w + 1])
+        }
+        4 => for i in from..to {
+            p[i] = add_pixels(p[i], p[i - w - 1])
+        }
+        5 => for i in from..to {
+            left = add_pixels(p[i], between(between(left, p[i - w + 1]), p[i - w]))
+            p[i] = left
+        }
+        6 => for i in from..to {
+            left = add_pixels(p[i], between(left, p[i - w - 1]))
+            p[i] = left
+        }
+        7 => for i in from..to {
+            left = add_pixels(p[i], between(left, p[i - w]))
+            p[i] = left
+        }
+        8 => for i in from..to {
+            p[i] = add_pixels(p[i], between(p[i - w - 1], p[i - w]))
+        }
+        9 => for i in from..to {
+            p[i] = add_pixels(p[i], between(p[i - w], p[i - w + 1]))
+        }
+        10 => for i in from..to {
+            left = add_pixels(p[i], between(between(left, p[i - w - 1]), between(p[i - w], p[i - w + 1])))
+            p[i] = left
+        }
+        11 => for i in from..to {
+            left = add_pixels(p[i], nearer(left, p[i - w], p[i - w - 1]))
+            p[i] = left
+        }
+        12 => for i in from..to {
+            left = add_pixels(p[i], whole_slope(left, p[i - w], p[i - w - 1]))
+            p[i] = left
+        }
+        13 => for i in from..to {
+            left = add_pixels(p[i], half_slope(between(left, p[i - w]), p[i - w - 1]))
+            p[i] = left
+        }
+        _ => for i in from..to {
+            p[i] = add_pixels(p[i], 0xff000000)
+        }
+    }
+}
+
+/// A byte as a number from -128 to 127.
+@inline(always)
+@overflow(wrap)
+priv fn signed(v: u32) -> i32 {
+    ((v & 255) ^ 128).to_i32() - 128
+}
+
+/// Red and blue were written less a part of green, and blue less a part of red (3.5.2).
+@overflow(wrap)
+priv fn undo_color(s: Step, rows: u64, mut p: [u32]) {
+    let w = s.width
+    let across = up(w, s.bits)
+    for y in 0..rows {
+        for k in 0..across {
+            let v = s.data[(y >> s.bits) * across + k]
+            let red_by_green = signed(v)
+            let blue_by_green = signed(v >> 8)
+            let blue_by_red = signed(v >> 16)
+            for i in y * w + (k << s.bits)..y * w + std.num.min(w, (k + 1) << s.bits) {
+                let c = p[i]
+                let green = signed(c >> 8)
+                let red = (c >> 16).to_i32() + (red_by_green * green >> 5) & 255
+                let blue = part(c, 0) + (blue_by_green * green >> 5) + (blue_by_red * signed(red.to_u32()) >> 5) & 255
+                p[i] = c & 0xff00ff00 | red.to_u32() << 16 | blue.to_u32()
+            }
+        }
+    }
+}
+
+/// Red and blue were written less green (3.5.3).
+@overflow(wrap)
+priv fn undo_green(mut p: [u32]) {
+    for i in 0..p.len() {
+        let green = p[i] >> 8 & 255
+        p[i] = add_pixels(p[i], green << 16 | green)
+    }
+}
+
+/// For each byte the pixels that it stands for, one after the other.
+@overflow(wrap)
+priv fn Step.bundles(s: Step) -> Vec<u32> {
+    let count = 1u32 << s.bits.to_u32()
+    let each = 8u32 >> s.bits.to_u32()
+    let mask = (1u32 << each) - 1
+    let out: Vec<u32> = Vec.with_capacity(256 * count.to_u64())
+    for v in 0u32..256 {
+        for k in 0u32..count {
+            out.push(s.data[(v >> (k * each) & mask).to_u64()])
+        }
+    }
+    out
+}
+
+/// The same as `undo_index` with red, green and blue as bytes. None when some pixel is not opaque.
+@overflow(wrap)
+priv fn colors_of(s: Step, rows: u64, list: Vec<u32>) -> Option<Vec<u8>> {
+    let w = s.width
+    let across = up(w, s.bits)
+    let count = 1u64 << s.bits
+    let table = s.bundles()
+    for i in 0..table.len() {
+        let c = table[i]
+        table[i] = c >> 16 & 255 | c & 0xff00 | (c & 255) << 16 | c & 0xff000000
+    }
+    // four bytes for three: the next pixel writes over the last one
+    let out: Vec<u8> = Vec.filled(3 * w * rows + 1, 0)
+    let seen: u32 = 0xffffffff
+    for y in 0..rows {
+        let k = 3 * w * y
+        let left = w
+        for v in list.view_of()[y * across..(y + 1) * across] {
+            let at = (v >> 8 & 255).to_u64() << s.bits
+            for c in table.view_of()[at..at + std.num.min(count, left)] {
+                seen &= c
+                out.put_u32_le(k, c)
+                k += 3
+            }
+            left -= std.num.min(count, left)
+        }
+    }
+    out.truncate(3 * w * rows)
+    if seen >> 24 == 0xff { .Some(out) } else { .None }
+}
+
+/// Pixels are places in a list of colours, several in one when the list is short (3.5.4).
+@overflow(wrap)
+priv fn undo_index(s: Step, rows: u64, list: Vec<u32>) -> Vec<u32> {
+    let w = s.width
+    let out: Vec<u32> = Vec.with_capacity(w * rows)
+    if s.bits == 0 {
+        for v in list {
+            out.push(s.data[(v >> 8 & 255).to_u64()])
+        }
+        return out
+    }
+    let across = up(w, s.bits)
+    let count = 1u64 << s.bits
+    let bundles = s.bundles()
+    let table: [u32] = bundles.view_of()
+    let whole = w >> s.bits
+    for y in 0..rows {
+        let row = list.view_of()[y * across..(y + 1) * across]
+        for v in row[0..whole] {
+            let at = (v >> 8 & 255).to_u64() << s.bits
+            for c in table[at..at + count] {
+                out.push(c)
+            }
+        }
+        if whole < across {
+            let at = (row[whole] >> 8 & 255).to_u64() << s.bits
+            for c in table[at..at + w - (whole << s.bits)] {
+                out.push(c)
+            }
+        }
+    }
+    out
+}
+

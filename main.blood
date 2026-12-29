@@ -4,6 +4,7 @@
 namespace office_blood
 
 pub enum AppError {
+    PdfError {},
     UnknownFormat { format: str },
     UnknownKind { path: str },
     MissingArgs { op: str },
@@ -12,14 +13,14 @@ pub enum AppError {
 }
 
 @derive(cli.Command)
-@cli.Command(name: "office-blood", about: "Read, create and inspect Office documents in pure Blood")
+@cli.Command(name: "office-blood", about: "Read, create and inspect Office documents and extract PDF Markdown")
 pub enum Cmd {
     /// Read a document and print its content
-    @cli.Command(help: "Read a .docx/.xlsx/.pptx and print text, Markdown, HTML or TSV")
+    @cli.Command(help: "Read a .docx/.xlsx/.pptx or PDF (Markdown or text)")
     Read {
         @cli.Command(positional: true, help: "Document to read")
         file: str,
-        @cli.Command(short: "f", value_name: "FMT", help: "text|markdown|html|tsv (default: text)")
+        @cli.Command(short: "f", value_name: "FMT", help: "text|markdown|html|tsv (PDF: markdown or text, default markdown. Office default: text)")
         format: Option<str>,
         @cli.Command(short: "o", value_name: "OUT", help: "Write the result to OUT instead of stdout")
         out: Option<str>,
@@ -35,7 +36,7 @@ pub enum Cmd {
         input: str,
     },
     /// Show what's inside a document
-    @cli.Command(help: "Show structure info: paragraphs, sheets, or slides")
+    @cli.Command(help: "Show structure info: paragraphs, sheets, slides or PDF metadata")
     Info {
         @cli.Command(positional: true, help: "Document to inspect")
         file: str,
@@ -143,7 +144,7 @@ pub fn ext_of(path: str) -> str {
     let i: i64 = n.to_i64() - 1
     while i >= 0 {
         if path.byte(i.to_u64()) == 46 {
-            return path[(i.to_u64() + 1)..].clone()
+            return std.text.lower(path[(i.to_u64() + 1)..])
         }
         i -= 1
     }
@@ -152,6 +153,12 @@ pub fn ext_of(path: str) -> str {
 
 pub fn read_doc(file: str, format: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, xml.Error, AppError } {
     let bytes = std.sys.Fs.read(file)?
+    if ext_of(file) == "pdf" {
+        let cmd = if format == "markdown" { pdfblood.COMMAND_MARKDOWN }
+            else if format == "text" { pdfblood.COMMAND_TEXT }
+            else { fail .UnknownFormat { format: format.clone() } }
+        return pdf_read(move bytes, cmd)?
+    }
     let a = zip.Archive.from_bytes(bytes)?
     let opts = zip.Options.default()
     let ext = ext_of(file)
@@ -159,7 +166,7 @@ pub fn read_doc(file: str, format: str) -> str needs { std.sys.Fs } fails { std.
         let paras = office_blood.docx.read_package(a,opts,format == "html")?
         if format == "text" { office_blood.docx.to_text(paras) }
         else if format == "markdown" { office_blood.docx.to_markdown(paras) }
-        else if format == "html" { office_blood.docx.to_html(paras) }
+        else if format == "html" { office_blood.docx.document_html(a,opts,paras)? }
         else { fail .UnknownFormat { format: format.clone() } }
     } else if ext == "xlsx" {
         let sheets = office_blood.xlsx.parse(a, opts)?
@@ -200,6 +207,9 @@ fn create_doc(format: str, out: str, input: str) needs { std.sys.Fs } fails { st
 
 pub fn info_text(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, zip.Error, xml.Error, AppError } {
     let bytes = std.sys.Fs.read(file)?
+    if ext_of(file) == "pdf" {
+        return pdf_read(move bytes, pdfblood.COMMAND_INFO)?
+    }
     let a = zip.Archive.from_bytes(bytes)?
     let opts = zip.Options.default()
     let ext = ext_of(file)
@@ -248,7 +258,7 @@ fn info_doc(file: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoErr
 }
 
 fn run_read(file: str, format: Option<str>, out: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error, xml.Error, AppError } {
-    let fmt = format ?? "text"
+    let fmt = format ?? default_format(file)
     let text = read_doc(file, fmt)?
     if out is .Some(path) {
         std.sys.Fs.write(path, std.bytes.of_str(text))?
@@ -951,6 +961,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         },
         xml.Error.WrongState { .. } => {
             std.sys.Stdio.eprintln("office-blood: scanner in wrong state")
+            3
+        },
+        AppError.PdfError {} => {
+            std.sys.Stdio.eprintln("office-blood: incomplete or unreadable PDF (check encryption and file integrity)")
             3
         },
         AppError.UnknownFormat { format } => {

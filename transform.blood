@@ -1,0 +1,31 @@
+namespace office_blood.pptx
+
+@derive(Copy)
+struct Viewport {
+    x: f64, y: f64, w: f64, h: f64,
+}
+
+fn scalar(a: Option<xml.Attribute>, b: [u8]) -> f64 {
+    let v = std.num.parse_i64(office_blood.attr_str(a,b)) ?? 0
+    v.to_f64()
+}
+
+fn frame(x: f64,y: f64,cx: f64,cy: f64, view: Viewport) -> str {
+    let left = (x - view.x)*100.0/view.w
+    let top = (y - view.y)*100.0/view.h
+    "left:${left}%;top:${top}%;width:${cx*100.0/view.w}%;height:${cy*100.0/view.h}%;"
+}
+
+fn crop(left: f64,top: f64,right: f64,bottom: f64) -> str {
+    let w = 100000.0 - left - right
+    let h = 100000.0 - top - bottom
+    if w <= 0.0 || h <= 0.0 { return "" }
+    let x = 0.0 - left*100.0/w
+    let y = 0.0 - top*100.0/h
+    "position:absolute;left:${x}%;top:${y}%;width:${10000000.0/w}%;height:${10000000.0/h}%;"
+}
+
+test "cropping respects the remaining width" {
+    assert crop(25000.0,0.0,25000.0,0.0).contains("width:200")
+    assert crop(50000.0,0.0,50000.0,0.0).is_empty()
+}

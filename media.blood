@@ -17,11 +17,16 @@ pub fn media_url(a: zip.Archive, opts: zip.Options, root: str, target: str) -> s
     if path.contains("..") || a.find(path) is .None { return "" }
     let mime = if path.ends_with(".png") || path.ends_with(".PNG") { "png" }
         else if path.ends_with(".jpg") || path.ends_with(".jpeg") || path.ends_with(".JPG") { "jpeg" }
+        else if path.ends_with(".wmf") || path.ends_with(".emf") || path.ends_with(".WMF") || path.ends_with(".EMF") { "svg+xml" }
         else if path.ends_with(".gif") { "gif" }
         else if path.ends_with(".webp") { "webp" }
         else { return "" }
     let data = a.bytes(path, opts)?
     let out = "data:image/${mime};base64,"
-    std.enc.push_base64(mut out, data.view_of(), data.len(), std.enc.Base64.Standard)
+    if mime == "svg+xml" {
+        let svg = metafile(data.view_of(),path.ends_with(".emf") || path.ends_with(".EMF"))
+        if svg.is_empty() { return "" }
+        std.enc.push_base64(mut out,std.bytes.of_str(svg).view_of(),svg.len(),std.enc.Base64.Standard)
+    } else { std.enc.push_base64(mut out, data.view_of(), data.len(), std.enc.Base64.Standard) }
     out
 }

@@ -1,0 +1,262 @@
+// Lossy WebP: the seams between squares and blocks are smoothed (RFC 6386, section 15).
+namespace pdfblood.webp
+
+/// Smooths the seams of a row of squares: for each square in turn first the one to its left and those inside from left to right, then
+/// the one above it and those inside from top to bottom.
+pub fn Lossy.smooth_row(mut f: Lossy, row: u64, list: [Smooth]) {
+    let stride = 16 * f.across
+    let half = 8 * f.across
+    for i in 0..f.across {
+        let s = list[i]
+        if s.edge == 0 {
+            continue
+        }
+        let y = 16 * row * stride + 16 * i
+        let c = 8 * row * half + 8 * i
+        let outer = Smooth { edge: s.edge + 4, ..s }
+        if f.simple {
+            // this way leaves the colours alone
+            if i > 0 {
+                smooth_upright(mut f.y, y, stride, outer, .Simple)
+            }
+            if s.inside {
+                for k in 1u64..4 {
+                    smooth_upright(mut f.y, y + 4 * k, stride, s, .Simple)
+                }
+            }
+            if row > 0 {
+                smooth_level(mut f.y, y, stride, outer, .Simple)
+            }
+            if s.inside {
+                for k in 1u64..4 {
+                    smooth_level(mut f.y, y + 4 * k * stride, stride, s, .Simple)
+                }
+            }
+            continue
+        }
+        if i > 0 {
+            smooth_upright(mut f.y, y, stride, outer, .Wide)
+            smooth_upright_colors(mut f.u, mut f.v, c, half, outer, .Wide)
+        }
+        if s.inside {
+            for k in 1u64..4 {
+                smooth_upright(mut f.y, y + 4 * k, stride, s, .Narrow)
+            }
+            smooth_upright_colors(mut f.u, mut f.v, c + 4, half, s, .Narrow)
+        }
+        if row > 0 {
+            smooth_level(mut f.y, y, stride, outer, .Wide)
+            smooth_level_colors(mut f.u, mut f.v, c, half, outer, .Wide)
+        }
+        if s.inside {
+            for k in 1u64..4 {
+                smooth_level(mut f.y, y + 4 * k * stride, stride, s, .Narrow)
+            }
+            smooth_level_colors(mut f.u, mut f.v, c + 4 * half, half, s, .Narrow)
+        }
+    }
+}
+
+/// The simple way for seams of all kinds; the normal one for those between squares, and for those inside.
+@derive(Copy, Eq)
+priv enum Way { Simple, Wide, Narrow }
+
+/// Eight rows or columns of 16 places each: four before a seam and four behind it.
+priv struct Strip {
+    rows: [[u8; 16]; 8]
+}
+
+@inline(always)
+priv fn lanes(row: [u8; 16]) -> simd<i16, 16> {
+    std.simd.i16x16.widen_u8(std.simd.u8x16.from_array(row))
+}
+
+@inline(always)
+priv fn all_of(v: i16) -> simd<i16, 16> {
+    std.simd.i16x16.splat(v)
+}
+
+@inline(always)
+priv fn apart(a: simd<i16, 16>, b: simd<i16, 16>) -> simd<i16, 16> {
+    std.simd.i16x16.max(std.simd.i16x16.wrapping_sub(a, b), std.simd.i16x16.wrapping_sub(b, a))
+}
+
+@inline(always)
+priv fn within(v: simd<i16, 16>, low: i16, high: i16) -> simd<i16, 16> {
+    std.simd.i16x16.min(std.simd.i16x16.max(v, all_of(low)), all_of(high))
+}
+
+@inline(always)
+priv fn pick(m: simd<bool, 16>, a: simd<i16, 16>, b: simd<i16, 16>) -> simd<i16, 16> {
+    std.simd.i16x16.select(m, a, b)
+}
+
+/// Back into bytes.
+@inline(always)
+@overflow(wrap)
+priv fn bytes_of(v: simd<i16, 16>) -> [u8; 16] {
+    let from = std.simd.i16x16.to_array(within(v, 0, 255))
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0u64..16 {
+        out[i] = (from[i] & 255).to_u8()
+    }
+    out
+}
+
+/// Smooths 16 places along a seam at once (15.2 and 15.3). False when nothing changes.
+@overflow(wrap)
+priv fn Strip.smooth(mut t: Strip, s: Smooth, way: Way) -> bool {
+    let p1 = lanes(t.rows[2])
+    let p0 = lanes(t.rows[3])
+    let q0 = lanes(t.rows[4])
+    let q1 = lanes(t.rows[5])
+    // where the step is small enough to come from the packing and not from the picture
+    let on = apart(p0, q0) * 2 + (apart(p1, q1) >> 1) <= all_of(s.edge.to_i16())
+    let steep = on
+    let p2 = p1
+    let q2 = q1
+    if way != .Simple {
+        p2 = lanes(t.rows[1])
+        q2 = lanes(t.rows[6])
+        let inner = all_of(s.inner.to_i16())
+        on = on & (apart(lanes(t.rows[0]), p2) <= inner) & (apart(p2, p1) <= inner) & (apart(p1, p0) <= inner) & (apart(lanes(t.rows[7]), q2) <= inner) & (apart(q2, q1) <= inner) & (apart(q1, q0) <= inner)
+        let fast = all_of(s.fast.to_i16())
+        steep = (apart(p1, p0) > fast) | (apart(q1, q0) > fast)
+    }
+    if !std.simd.boolx16.any(on) {
+        return false
+    }
+    let none = all_of(0)
+    let outer = within(p1 - q1, -128, 127)
+    let step = (q0 - p0) * 3
+    // next to the seam; two roundings, so that a step of one can stay
+    let first = within(if way == .Narrow { pick(steep, outer, none) } else { outer } + step, -128, 127)
+    let a = pick(on, within(first + 4, -128, 127) >> 3, none)
+    let b = pick(on, within(first + 3, -128, 127) >> 3, none)
+    if way == .Simple {
+        t.rows[3] = bytes_of(p0 + b)
+        t.rows[4] = bytes_of(q0 - a)
+        return true
+    }
+    if way == .Narrow {
+        let c = pick(steep, none, a + 1 >> 1)
+        t.rows[2] = bytes_of(p1 + c)
+        t.rows[3] = bytes_of(p0 + b)
+        t.rows[4] = bytes_of(q0 - a)
+        t.rows[5] = bytes_of(q1 - c)
+        return true
+    }
+    // where nothing is steep, three places on both sides come nearer, by about 3, 2 and 1 sevenths of the step
+    let calm = pick(on, pick(steep, none, first), none)
+    let near = calm * 27 + 63 >> 7
+    let next = calm * 18 + 63 >> 7
+    let last = calm * 9 + 63 >> 7
+    t.rows[1] = bytes_of(p2 + last)
+    t.rows[2] = bytes_of(p1 + next)
+    t.rows[3] = bytes_of(p0 + pick(steep, b, near))
+    t.rows[4] = bytes_of(q0 - pick(steep, a, near))
+    t.rows[5] = bytes_of(q1 - next)
+    t.rows[6] = bytes_of(q2 - last)
+    true
+}
+
+/// A seam that runs from left to right above `at`.
+priv fn smooth_level(mut p: Vec<u8>, at: u64, stride: u64, s: Smooth, way: Way) {
+    let t = Strip { rows: [[0u8; 16]; 8] }
+    let from = at - 4 * stride
+    for k in 0u64..8 {
+        t.rows[k] = std.simd.u8x16.to_array(std.simd.u8x16.load_slice(p.view_of(), from + k * stride))
+    }
+    if t.smooth(s, way) {
+        for k in 1u64..7 {
+            p.copy_from_slice(from + k * stride, t.rows[k], 0, 16)
+        }
+    }
+}
+
+/// The same for both colours at once, eight places each.
+priv fn smooth_level_colors(mut u: Vec<u8>, mut v: Vec<u8>, at: u64, stride: u64, s: Smooth, way: Way) {
+    let t = Strip { rows: [[0u8; 16]; 8] }
+    let from = at - 4 * stride
+    for k in 0u64..8 {
+        let i = from + k * stride
+        std.bytes.store_u64_le_slice(mut t.rows[k], 0, std.bytes.load_u64_le(u, i))
+        std.bytes.store_u64_le_slice(mut t.rows[k], 8, std.bytes.load_u64_le(v, i))
+    }
+    if t.smooth(s, way) {
+        for k in 1u64..7 {
+            u.copy_from_slice(from + k * stride, t.rows[k], 0, 8)
+            v.copy_from_slice(from + k * stride, t.rows[k], 8, 8)
+        }
+    }
+}
+
+/// Turns eight rows of eight bytes into columns: first bytes change places inside pairs of rows, then pairs of bytes, then fours.
+@inline(always)
+@overflow(wrap)
+priv fn turn(mut r: [u64; 8]) {
+    for i in 0u64..4 {
+        let a = r[2 * i]
+        let b = r[2 * i + 1]
+        r[2 * i] = a & 0x00ff00ff00ff00ff | (b & 0x00ff00ff00ff00ff) << 8
+        r[2 * i + 1] = a >> 8 & 0x00ff00ff00ff00ff | b & 0xff00ff00ff00ff00
+    }
+    for i in [0u64, 1, 4, 5] {
+        let a = r[i]
+        let b = r[i + 2]
+        r[i] = a & 0x0000ffff0000ffff | (b & 0x0000ffff0000ffff) << 16
+        r[i + 2] = a >> 16 & 0x0000ffff0000ffff | b & 0xffff0000ffff0000
+    }
+    for i in 0u64..4 {
+        let a = r[i]
+        let b = r[i + 4]
+        r[i] = a & 0xffffffff | b << 32
+        r[i + 4] = a >> 32 | b & 0xffffffff00000000
+    }
+}
+
+/// Eight places of a seam that runs down: the four before it and the four behind it, into one half of the strip.
+@inline(always)
+priv fn Strip.take(mut t: Strip, p: Vec<u8>, at: u64, stride: u64, half: u64) {
+    let r: [u64; 8] = [0u64; 8]
+    for k in 0u64..8 {
+        r[k] = std.bytes.load_u64_le(p, at + k * stride - 4)
+    }
+    turn(mut r)
+    for k in 0u64..8 {
+        std.bytes.store_u64_le_slice(mut t.rows[k], half, r[k])
+    }
+}
+
+@inline(always)
+priv fn Strip.give(t: Strip, mut p: Vec<u8>, at: u64, stride: u64, half: u64) {
+    let r: [u64; 8] = [0u64; 8]
+    for k in 0u64..8 {
+        r[k] = std.bytes.load_u64_le(t.rows[k], half)
+    }
+    turn(mut r)
+    for k in 0u64..8 {
+        p.put_u64_le(at + k * stride - 4, r[k])
+    }
+}
+
+/// A seam that runs down before `at`.
+priv fn smooth_upright(mut p: Vec<u8>, at: u64, stride: u64, s: Smooth, way: Way) {
+    let t = Strip { rows: [[0u8; 16]; 8] }
+    t.take(p, at, stride, 0)
+    t.take(p, at + 8 * stride, stride, 8)
+    if t.smooth(s, way) {
+        t.give(mut p, at, stride, 0)
+        t.give(mut p, at + 8 * stride, stride, 8)
+    }
+}
+
+priv fn smooth_upright_colors(mut u: Vec<u8>, mut v: Vec<u8>, at: u64, stride: u64, s: Smooth, way: Way) {
+    let t = Strip { rows: [[0u8; 16]; 8] }
+    t.take(u, at, stride, 0)
+    t.take(v, at, stride, 8)
+    if t.smooth(s, way) {
+        t.give(mut u, at, stride, 0)
+        t.give(mut v, at, stride, 8)
+    }
+}

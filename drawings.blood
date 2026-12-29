@@ -31,7 +31,11 @@ fn drawing_targets(a: zip.Archive,opts: zip.Options,path: str,folder: str) -> Ve
     let out: Vec<str> = []
     let rels = path.replace("xl/${folder}/","xl/${folder}/_rels/")
     rels.push(".rels")
-    if a.find(rels) is .None { return out }
+    if a.find(rels) is .None {
+        let lower = rels.replace("/Sheet","/sheet")
+        if a.find(lower) is .None { return out }
+        rels = lower
+    }
     let s = xml.Scanner.new()
     s.push(a.bytes(rels,opts)?)
     s.finish()
@@ -59,6 +63,10 @@ fn drawing_html(a: zip.Archive,opts: zip.Options,path: str,sheets: Vec<Sheet>) -
     let out: str = ""
     let targets = drawing_targets(a,opts,path,"worksheets")?
     for item in targets {
+        if item.starts_with("/xl/comments") && item.ends_with(".xml") {
+            let data = a.bytes(item[1..],opts)?
+            out.push(comments_html(data.view_of())?)
+        }
         if !item.starts_with("/xl/drawings/") { continue }
         let drawings = drawing_targets(a,opts,item[1..],"drawings")?
         for target in drawings {
@@ -83,4 +91,34 @@ test "worksheet chart ranges and embedded images render together" {
         assert html.contains(">1月</text>")
         assert html.contains(">35</text>")
     }
+}
+
+fn comments_html(data: [u8]) -> str fails { xml.Error } {
+    let s = xml.Scanner.new()
+    s.push(data)
+    s.finish()
+    let out: str = ""
+    let active = false
+    let capture = false
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if token.kind is .StartTag {
+                    if token.named(b,"comment") {
+                        let address = office_blood.html_esc(office_blood.attr_str(token.attr(b,"ref"),b))
+                        out.push("<details><summary>${address}</summary><div style='white-space:pre-wrap'>")
+                        active = true
+                    } else if token.named(b,"t") { capture = true }
+                } else if token.kind is .Text && capture && active {
+                    out.push(office_blood.html_esc(xml.decode(token.content(b))))
+                } else if token.kind is .EndTag {
+                    if token.named(b,"t") { capture = false }
+                    if token.named(b,"comment") { active = false; out.push("</div></details>") }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
 }

@@ -1,0 +1,966 @@
+// What links stand over: which characters of a page belong to which link, how a link is written in Markdown, and what the
+// command `links` prints.
+namespace pdfblood
+
+/// A part of a text that belongs to a link: `link` is its place in the list of the page, from 1.
+@derive(Copy)
+pub struct LinkSpan {
+    at: u64
+    len: u64
+    link: u32
+}
+
+/// A link of a page that Markdown may have.
+pub struct PageLink {
+    address: Vec<u8>
+    areas: Vec<Box4>
+    /// There is no text under it, but a picture or a drawing.
+    picture: bool = false
+    /// The start of the letters under it, for a link that finds no word to stand on.
+    letters: Vec<u8> = []
+}
+
+/// Bytes of the text under one link that are given: a paragraph. A link over a whole page is no longer about its text.
+const MAX_LINK_TEXT: u64 = 2000
+/// Strips across the page by which characters are found; about four for each line of text.
+const BANDS: u64 = 256
+
+/// Things of a page by their height on it.
+priv struct Bands {
+    from: f64 = 0.0
+    step: f64 = 1.0
+    /// Where the things of each strip start in `order`; one more for the end.
+    starts: Vec<u32> = []
+    order: Vec<u32> = []
+}
+
+priv fn Bands.of(b: Bands, y: f64) -> u64 {
+    let k = (y - b.from) / b.step
+    // also what is no number
+    if !(k > 0.0) { 0 } else if k >= BANDS.to_f64() { BANDS - 1 } else { k.to_u64() }
+}
+
+/// `spans` has the upper and the lower end of each thing; it is listed in every strip that it touches.
+priv fn Bands.new(height: f64, spans: Vec<(f64, f64)>) -> Bands {
+    let b = Bands { step: std.f64.max(height, 1.0) / BANDS.to_f64(), starts: Vec.filled(BANDS + 1, 0u32) }
+    for s in spans {
+        for k in b.of(s.0)..b.of(s.1) + 1 {
+            b.starts[k + 1] += 1
+        }
+    }
+    for k in 0..BANDS {
+        b.starts[k + 1] += b.starts[k]
+    }
+    let next = b.starts.clone()
+    b.order = Vec.filled(b.starts[BANDS].to_u64(), 0u32)
+    for i in 0..spans.len() {
+        for k in b.of(spans[i].0)..b.of(spans[i].1) + 1 {
+            b.order[next[k].to_u64()] = i.to_u32()
+            next[k] += 1
+        }
+    }
+    b
+}
+
+/// A character belongs to an area when its middle lies in it: the boxes of letters reach over their lines, and areas are
+/// drawn by hand as often as not.
+priv fn is_under(c: Char, a: Box4) -> bool {
+    let x = (c.x0 + c.x1) * 0.5
+    let y = (c.top + c.bottom) * 0.5
+    x >= a.x0 && x <= a.x1 && y >= a.y0 && y <= a.y1
+}
+
+priv fn blank_char(page: PageContent, c: Char) -> bool {
+    let t: [u8] = page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
+    t.len() == 0 || is_blank(t)
+}
+
+/// Finds the links of a page for Markdown and notes on each character the one that lies on top there. The work for it is
+/// taken from an allowance of its own, and what goes wrong with a link is not damage to the page: the page reads the same
+/// with and without them.
+pub fn Document.mark_links(mut doc: Document, mut places: Places, tree: PageTree, index: u64, which: u8, mut page: PageContent) {
+    if which == LINKS_NONE || page.failed is .Some(_) || doc.objs.lookup(tree.pages[index].dict, "Annots") == 0 {
+        return
+    }
+    let work = doc.work_left
+    let broken = doc.broken_hits
+    let limits = doc.limit_hits
+    let warnings = doc.warnings.len()
+    if !places.allowed {
+        places.allowed = true
+        places.work_left = std.num.max(work, LEAST_WORK) / 4
+    }
+    doc.work_left = places.work_left
+    for l in doc.links_of(mut places, tree, index, which) {
+        if l.hidden || l.areas.len() == 0 {
+            continue
+        }
+        let address = l.safe_address(which)
+        if address.len() > 0 {
+            page.links.push(PageLink { address, areas: l.areas.clone() })
+        }
+    }
+    if page.links.len() > 0 && !page.mark_chars(mut doc) {
+        doc.limit_hits += 1
+    }
+    page.links_cut = doc.limit_hits != limits
+    places.work_left = doc.work_left
+    doc.work_left = work
+    doc.broken_hits = broken
+    // a file that is read with a share of the memory is read again with all of it, so that the output does not hang on --jobs
+    doc.limit_hits = if doc.limits.light { doc.limit_hits } else { limits }
+    while doc.warnings.len() > warnings {
+        let _ = (try doc.warnings.pop()).ok()
+    }
+}
+
+/// False when that would be too much work.
+priv fn PageContent.mark_chars(mut page: PageContent, mut doc: Document) -> bool {
+    let middles: Vec<(f64, f64)> = Vec.with_capacity(page.chars.len())
+    for c in page.chars {
+        let y = (c.top + c.bottom) * 0.5
+        middles.push((y, y))
+    }
+    let bands = Bands.new(page.geometry.height, middles)
+    // characters of each strip that have no link yet: thousands of links on one place cost one look
+    let free: Vec<u32> = []
+    for k in 0..BANDS {
+        free.push(bands.starts[k + 1] - bands.starts[k])
+    }
+    let n = page.links.len()
+    while n > 0 {
+        n -= 1
+        for a in page.links[n].areas.clone() {
+            for k in bands.of(a.y0)..bands.of(a.y1) + 1 {
+                if free[k] == 0 {
+                    continue
+                }
+                let (from, to) = (bands.starts[k].to_u64(), bands.starts[k + 1].to_u64())
+                if !doc.spend(to - from + 1) {
+                    return false
+                }
+                for i in from..to {
+                    let c = page.chars[bands.order[i].to_u64()]
+                    if c.link == 0 && is_under(c, a) {
+                        page.chars[bands.order[i].to_u64()].link = n.to_u32() + 1
+                        free[k] -= 1
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Comparisons to tell which links of a page have a picture and no text under them.
+const MAX_PICTURE_TESTS: u64 = 20_000_000
+/// Bytes of the letters under a link that are kept.
+const MAX_LETTERS: u64 = 60
+
+/// Finds the links that have no text under them, but a picture or a drawing, inside `box`.
+pub fn PageContent.find_picture_links(mut page: PageContent, box: Box4) {
+    if page.links.len() == 0 {
+        return
+    }
+    for c in page.chars {
+        if c.link != 0 && !blank_char(page, c) && c.shade & CHAR_CROPPED == 0 && page.links[c.link.to_u64() - 1].letters.len() < MAX_LETTERS {
+            push_all(mut page.links[c.link.to_u64() - 1].letters, page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()])
+        }
+    }
+    let tests: u64 = 0
+    for k in 0..page.links.len() {
+        if page.links[k].letters.len() > 0 {
+            continue
+        }
+        tests += page.chars.len() + page.images.len() + page.shapes.len()
+        if tests > MAX_PICTURE_TESTS {
+            return
+        }
+        let a = page.links[k].areas[0]
+        let (x, y) = ((a.x0 + a.x1) * 0.5, (a.y0 + a.y1) * 0.5)
+        if x < box.x0 || x > box.x1 || y < box.y0 || y > box.y1 || (page.visible is .Some(v) && (x < v.x0 || x > v.x1 || y < v.y0 || y > v.y1)) {
+            continue
+        }
+        // the text there can belong to a link that lies over this one
+        let texts = page.chars.any { c => c.link != 0 && is_under(c, a) && !blank_char(page, c) }
+        page.links[k].picture = !texts && what_is_under(page, [a]) == UNDER_PICTURE
+    }
+}
+
+pub const UNDER_NOTHING: u8 = 0
+pub const UNDER_TEXT: u8 = 1
+pub const UNDER_PICTURE: u8 = 2
+const UNDER_NAMES: [str; 3] = ["nothing", "text", "picture"]
+
+/// What a reader sees in these areas, which have no text.
+priv fn what_is_under(page: PageContent, areas: Vec<Box4>) -> u8 {
+    for a in areas {
+        let (x, y) = ((a.x0 + a.x1) * 0.5, (a.y0 + a.y1) * 0.5)
+        for p in page.images {
+            let s = p.seen
+            // a link on a part of a picture, or a picture in the area of a link
+            let inside = x >= s.x0 && x <= s.x1 && y >= s.y0 && y <= s.y1
+            let (px, py) = ((s.x0 + s.x1) * 0.5, (s.y0 + s.y1) * 0.5)
+            if s.x1 > s.x0 && s.y1 > s.y0 && (inside || (px >= a.x0 && px <= a.x1 && py >= a.y0 && py <= a.y1)) {
+                return UNDER_PICTURE
+            }
+        }
+        for s in page.shapes {
+            // drawn letters and signs; a coloured ground under the whole page is none
+            let (px, py) = ((s.x0 + s.x1) * 0.5, (s.top + s.bottom) * 0.5)
+            if px >= a.x0 && px <= a.x1 && py >= a.y0 && py <= a.y1 && s.x1 - s.x0 <= 1.5 * (a.x1 - a.x0) && s.bottom - s.top <= 1.5 * (a.y1 - a.y0) {
+                return UNDER_PICTURE
+            }
+        }
+    }
+    UNDER_NOTHING
+}
+
+// ---- Parts of words ----
+
+/// Whether a character is part of a word rather than a sign beside it. Ideographs stand for themselves.
+priv fn spells(t: [u8]) -> bool {
+    t.len() > 0 && (is_letter(t[0]) || is_digit(t[0]) || (t[0] >= 0xc3 && t[0] != 0xe2 && t[0] != 0xef && !is_cjk_lead(t)))
+}
+
+/// Adds the parts of a word that belong to links. `links` has the link of each of its characters, `members`, and `text` is
+/// the word as it is written, which goes to `at`.
+///
+/// Areas cut letters off or touch the next word. So letters and figures that stand together are linked all or not at all, as
+/// most of them are; signs around them only where the area holds them. The number of a note right after a word is no part
+/// of it: it is smaller, and where a link has less than half of such letters and figures, either are looked at by themselves.
+priv fn linked_parts(chars: [Char], members: [u32], pool: [u8], mut links: Vec<u32>, text: [u8], at: u64, mut out: Vec<LinkSpan>) {
+    let n = links.len()
+    // where each character starts in the text, if that is made of them one after another
+    let starts: Vec<u64> = []
+    let next: u64 = 0
+    for k in 0..n {
+        let c = chars[members[k].to_u64()]
+        let t = pool[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
+        if next + t.len() > text.len() || !std.bytes.eq(t, text[next..next + t.len()]) {
+            break
+        }
+        starts.push(next)
+        next += t.len()
+    }
+    if starts.len() < n || next != text.len() {
+        // written in another order, or with letters joined: the whole word goes with most of it
+        let first: u32 = 0
+        let same: u64 = 0
+        for l in links {
+            first = if first == 0 { l } else { first }
+            same += if l != 0 && l == first { 1 } else { 0 }
+        }
+        if same * 2 >= n && text.len() > 0 {
+            out.push(LinkSpan { at, len: text.len(), link: first })
+        } else if first != 0 {
+            // a number in a line that runs from the right
+            let part: Vec<u8> = []
+            for k in 0..n {
+                let c = chars[members[k].to_u64()]
+                let t = pool[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
+                if links[k] == first && spells(t) {
+                    push_all(mut part, t)
+                }
+            }
+            if place_of(text, part.view_of(), 0) is .Some(k) && place_of(text, part.view_of(), k + 1) is .None {
+                out.push(LinkSpan { at: at + k, len: part.len(), link: first })
+            }
+        }
+        return
+    }
+    starts.push(next)
+    let k: u64 = 0
+    while k < n {
+        let end = k
+        let first: u32 = 0
+        let same: u64 = 0
+        let mixed = false
+        // how high the letters are that are linked, and the others
+        let high: f64 = 0.0
+        let other: f64 = 0.0
+        while end < n && spells(text[starts[end]..starts[end + 1]]) {
+            let l = links[end]
+            if l != 0 {
+                first = if first == 0 { l } else { first }
+                mixed = mixed || l != first
+                same += 1
+                high += chars[members[end].to_u64()].size
+            } else {
+                other += chars[members[end].to_u64()].size
+            }
+            end += 1
+        }
+        if same > 0 && same < end - k {
+            let (a, b) = (high / same.to_f64(), other / (end - k - same).to_f64())
+            // raised figures have two thirds of the size of their line
+            mixed = mixed || a < 0.85 * b || b < 0.85 * a
+        }
+        if same > 0 && !mixed && same * 2 >= end - k {
+            // the number of a note stands right before its text as well
+            let from = k
+            while from < end && links[from] == 0 && is_digit(text[starts[from]]) {
+                from += 1
+            }
+            let apart = from < end && links[from] != 0 && !is_digit(text[starts[from]])
+            for i in (if apart { from } else { k })..end {
+                links[i] = first
+            }
+        } else if same > 0 && !mixed {
+            let from = k
+            while from < end {
+                let figures = is_digit(text[starts[from]])
+                let to = from
+                let held: u64 = 0
+                while to < end && is_digit(text[starts[to]]) == figures {
+                    held += if links[to] != 0 { 1 } else { 0 }
+                    to += 1
+                }
+                for i in from..to {
+                    links[i] = if held * 2 >= to - from { first } else { 0 }
+                }
+                from = to
+            }
+        }
+        k = end + 1
+    }
+    k = 0
+    while k < n {
+        let end = k + 1
+        while end < n && links[end] == links[k] {
+            end += 1
+        }
+        if links[k] != 0 && starts[end] > starts[k] {
+            out.push(LinkSpan { at: at + starts[k], len: starts[end] - starts[k], link: links[k] })
+        }
+        k = end
+    }
+}
+
+/// The same for word `w` of a list, by what `mark_links` noted.
+pub fn word_links(chars: [Char], pool: [u8], words: WordList, w: Word, at: u64, mut out: Vec<LinkSpan>) {
+    let any = false
+    for m in w.first..w.first + w.count {
+        any = any || chars[words.members[m].to_u64()].link != 0
+    }
+    if !any {
+        return
+    }
+    let links: Vec<u32> = []
+    for m in w.first..w.first + w.count {
+        links.push(chars[words.members[m].to_u64()].link)
+    }
+    linked_parts(chars, words.members.view_of()[w.first..w.first + w.count], pool, mut links, words.text.view_of()[w.at..w.at + w.len], at, mut out)
+}
+
+/// Where the spans that reach beyond `at` start in a list in the order of the text.
+priv fn first_span(spans: Vec<LinkSpan>, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = spans.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if spans[mid].at + spans[mid].len <= at {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    low
+}
+
+/// Adds the spans inside `len` bytes from `at` for a copy of them that starts at `to`.
+pub fn copy_spans(spans: Vec<LinkSpan>, at: u64, len: u64, to: u64, mut out: Vec<LinkSpan>) {
+    let i = first_span(spans, at)
+    while i < spans.len() && spans[i].at < at + len {
+        let s = spans[i]
+        let from = std.num.max(s.at, at)
+        let end = std.num.min(s.at + s.len, at + len)
+        out.push(LinkSpan { at: to + (from - at), len: end - from, link: s.link })
+        i += 1
+    }
+}
+
+/// Shortens the last spans to a text that was cut at `end`.
+pub fn cut_spans(mut spans: Vec<LinkSpan>, end: u64) {
+    while spans.len() > 0 {
+        let n = spans.len() - 1
+        if spans[n].at + spans[n].len <= end {
+            return
+        }
+        if spans[n].at < end {
+            spans[n].len = end - spans[n].at
+            return
+        }
+        spans.truncate(n)
+    }
+}
+
+// ---- Markdown ----
+
+/// How a text says where its link leads.
+const SAYS_ELSE: u8 = 0
+/// It is the address, and stays as it is.
+const SAYS_ADDRESS: u8 = 1
+/// It is the address, but broken over lines or without what makes it work.
+const SAYS_BROKEN: u8 = 2
+
+/// An address without its scheme, `www.`, a last slash and capitals in the name of the computer; and the scheme.
+priv fn bare_address(t: [u8]) -> (Vec<u8>, str) {
+    let whole = std.text.from_utf8_lossy(t)
+    let scheme = scheme_of(whole)
+    if scheme != "http" && scheme != "https" && scheme != "ftp" && scheme != "mailto" && scheme != "tel" {
+        scheme = ""
+    }
+    let from: u64 = if scheme.len() > 0 { scheme.len() + 1 } else { 0 }
+    while from < t.len() && t[from] == '/' && scheme.len() > 0 {
+        from += 1
+    }
+    let end = t.len()
+    if end > from && t[end - 1] == '/' {
+        end -= 1
+    }
+    let out: Vec<u8> = []
+    let host = true
+    for b in t[from..end] {
+        host = host && b != '/' && b != '?'
+        out.push(if host && b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    if starts(out.view_of(), "www.") {
+        out = out.view_of()[4..].to_vec()
+    }
+    (out, scheme)
+}
+
+/// The part of a bare address that names the computer, or the mailbox.
+priv fn host_of(t: [u8]) -> [u8] from { t } {
+    let end: u64 = 0
+    while end < t.len() && t[end] != '/' && t[end] != '?' && t[end] != '#' {
+        end += 1
+    }
+    t[0..end]
+}
+
+priv fn only_digits(t: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in t {
+        if is_digit(b) && (b != '0' || out.len() > 0) {
+            out.push(b)
+        }
+    }
+    out
+}
+
+priv fn without_byte(t: [u8], dropped: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in t {
+        if b != dropped {
+            out.push(b)
+        }
+    }
+    out
+}
+
+/// Where the address in a text starts and ends, without the signs of the sentence around it.
+priv fn inner_part(t: [u8]) -> (u64, u64) {
+    let from: u64 = 0
+    let end = t.len()
+    while from < end && (t[from] == '(' || t[from] == '[' || t[from] == '<' || t[from] == '"' || t[from] == '\'') {
+        from += 1
+    }
+    while end > from && (t[end - 1] == '.' || t[end - 1] == ',' || t[end - 1] == ';' || t[end - 1] == ':' || t[end - 1] == ')' || t[end - 1] == ']' || t[end - 1] == '>' || t[end - 1] == '"' || t[end - 1] == '\'') {
+        end -= 1
+    }
+    (from, end)
+}
+
+/// Whether a text is the address that it leads to. Only then the target may stay out of sight.
+priv fn says(text: [u8], address: [u8]) -> u8 {
+    let (from, end) = inner_part(text)
+    if end - from < 4 || end - from > 2 * address.len() + 8 {
+        return SAYS_ELSE
+    }
+    let target = bare_address(address)
+    if target.1 == "tel" {
+        // letters say something else than the number
+        for b in text {
+            if is_letter(b) || b >= 0x80 {
+                return SAYS_ELSE
+            }
+        }
+        let (a, b) = (only_digits(text), only_digits(address))
+        // the number may be written without its country
+        return if a.len() >= 7 && a.len() <= b.len() && std.bytes.eq(a.view_of(), b.view_of()[b.len() - a.len()..]) { SAYS_ADDRESS } else { SAYS_ELSE }
+    }
+    let joined = without_byte(without_byte(text[from..end], ' ').view_of(), '\n')
+    let said = bare_address(plain_address(std.text.from_utf8_lossy(joined.view_of())).view_of())
+    // letters that look alike pass for the name of another computer: one with letters that are not plain is always shown
+    let host = host_of(target.0.view_of())
+    if std.bytes.find_byte(host, 0, host.len(), '%') < host.len() {
+        return SAYS_ELSE
+    }
+    if std.bytes.eq(said.0.view_of(), target.0.view_of()) {
+        // `http` where the link has `https` leads elsewhere, if only a little
+        return if joined.len() == end - from && (said.1.len() == 0 || said.1 == target.1) { SAYS_ADDRESS } else { SAYS_BROKEN }
+    }
+    // a hyphen at the end of a line may be one of the address or not
+    let near = std.bytes.eq(without_byte(said.0.view_of(), '-').view_of(), without_byte(target.0.view_of(), '-').view_of())
+    if near { SAYS_BROKEN } else { SAYS_ELSE }
+}
+
+/// Text inside the brackets of a link. Brackets in pairs do no harm there; others would end it too early, or make another one.
+priv fn push_link_text(mut out: Vec<u8>, t: [u8], cell: bool) {
+    let open: u64 = 0
+    let odd = false
+    for i in 0..t.len() {
+        let b = t[i]
+        if b == '[' {
+            open += 1
+        } else if b == ']' {
+            odd = odd || open == 0 || (i + 1 < t.len() && (t[i + 1] == '(' || t[i + 1] == '['))
+            open = if open > 0 { open - 1 } else { 0 }
+        } else if b == '\\' || b == '`' {
+            odd = true
+        }
+    }
+    odd = odd || open > 0
+    for b in t {
+        if (odd && (b == '[' || b == ']' || b == '\\' || b == '`')) || (cell && b == '|') {
+            out.push('\\')
+        }
+        out.push(if b == '\n' { ' ' } else { b })
+    }
+}
+
+/// Plain text, in a cell of a table with its lines joined and its bars escaped.
+priv fn push_beside(mut out: Vec<u8>, t: [u8], cell: bool) {
+    for b in t {
+        if cell && b == '|' {
+            out.push('\\')
+        }
+        out.push(if cell && b == '\n' { ' ' } else { b })
+    }
+}
+
+priv fn push_link(mut out: Vec<u8>, text: [u8], address: [u8], cell: bool) {
+    let how = says(text, address)
+    if how == SAYS_ADDRESS {
+        push_beside(mut out, text, cell)
+        return
+    }
+    if how == SAYS_BROKEN {
+        let (from, end) = inner_part(text)
+        push_beside(mut out, text[0..from], cell)
+        push_all(mut out, address)
+        push_beside(mut out, text[end..], cell)
+        return
+    }
+    // `!` before it would make a picture of the link, and a backslash would take its bracket away
+    let slashes: u64 = 0
+    while slashes < out.len() && out[out.len() - 1 - slashes] == '\\' {
+        slashes += 1
+    }
+    if slashes % 2 == 1 {
+        out.push('\\')
+    } else if out.len() > 0 && out[out.len() - 1] == '!' {
+        out.truncate(out.len() - 1)
+        out.push('\\')
+        out.push('!')
+    }
+    out.push('[')
+    push_link_text(mut out, text, cell)
+    out.push(']')
+    out.push('(')
+    push_all(mut out, address)
+    out.push(')')
+}
+
+/// Whether what lies between two parts of links is nothing to end the link for.
+priv fn is_joint(gap: [u8], one: bool) -> bool {
+    if one && gap.len() > 3 {
+        return false
+    }
+    for b in gap {
+        if b != ' ' && b != '\n' && !(one && b < 0x80 && !is_letter(b) && !is_digit(b)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Text with its links, the same for a cell of a table, or the links alone.
+pub const WRITE_TEXT: u8 = 0
+pub const WRITE_CELL: u8 = 1
+pub const WRITE_LINKS: u8 = 2
+
+/// Writes `len` bytes of `pool` from `at` with their links. `written` gets the links that are in it.
+pub fn push_linked(pool: [u8], at: u64, len: u64, spans: Vec<LinkSpan>, links: Vec<PageLink>, form: u8, mut written: Vec<bool>, mut out: Vec<u8>) {
+    let cell = form == WRITE_CELL
+    let done = at
+    let stop = at + len
+    let i = if links.len() == 0 { spans.len() } else { first_span(spans, at) }
+    while i < spans.len() && spans[i].at < stop {
+        let link = spans[i].link.to_u64() - 1
+        let from = std.num.max(spans[i].at, at)
+        let end = std.num.min(spans[i].at + spans[i].len, stop)
+        written[link] = true
+        i += 1
+        // the words of one link, also over the end of a line, and two areas with one target
+        while i < spans.len() && spans[i].at < stop && spans[i].at >= end {
+            let other = spans[i].link.to_u64() - 1
+            let one = other == link
+            if !(one || std.bytes.eq(links[other].address.view_of(), links[link].address.view_of())) || !is_joint(pool[end..spans[i].at], one) {
+                break
+            }
+            written[other] = true
+            end = std.num.min(spans[i].at + spans[i].len, stop)
+            i += 1
+        }
+        while from < end && (pool[from] == ' ' || pool[from] == '\n') {
+            from += 1
+        }
+        while end > from && (pool[end - 1] == ' ' || pool[end - 1] == '\n') {
+            end -= 1
+        }
+        if from == end || from < done {
+            continue
+        }
+        let before = done
+        done = end
+        if form == WRITE_LINKS {
+            if says(pool[from..end], links[link].address.view_of()) == SAYS_ADDRESS {
+                continue
+            }
+            if out.len() > 0 {
+                out.push(' ')
+            }
+        } else {
+            push_beside(mut out, pool[before..from], cell)
+        }
+        push_link(mut out, pool[from..end], links[link].address.view_of(), cell)
+    }
+    if form != WRITE_LINKS {
+        push_beside(mut out, pool[done..stop], cell)
+    }
+}
+
+/// The links over pictures, and those that found no place in the text, for the end of the page; not those that a text of the
+/// page has too.
+pub fn other_links(links: Vec<PageLink>, written: Vec<bool>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let known: Map<Vec<u8>, bool> = []
+    for k in 0..links.len() {
+        if written[k] {
+            known.insert(links[k].address.clone(), true)
+        }
+    }
+    for l in links {
+        if (!l.picture && l.letters.len() == 0) || known.contains(l.address) {
+            continue
+        }
+        known.insert(l.address.clone(), true)
+        if out.len() > 0 {
+            out.push(' ')
+        }
+        let text: Vec<u8> = if l.picture { std.bytes.of_str("picture") } else { l.letters.clone() }
+        push_link(mut out, text.view_of(), l.address.view_of(), false)
+    }
+    out
+}
+
+// ---- The command `links` ----
+
+priv fn all_dots(t: [u8]) -> bool {
+    for b in t {
+        if b != '.' {
+            return false
+        }
+    }
+    true
+}
+
+/// The text under each link of a page, whether it was cut, and what is under it.
+priv fn texts_under(mut doc: Document, page: PageContent, links: Vec<Link>, o: Options) -> Vec<(Vec<u8>, bool, u8)> {
+    let words = extract_words(page.chars.view_of(), page.text.view_of(), o.words, o.rules)
+    let spans: Vec<(f64, f64)> = []
+    for w in words.words {
+        spans.push((w.top, w.bottom))
+    }
+    let bands = Bands.new(page.geometry.height, spans)
+    // the last link that each word was taken for
+    let taken: Vec<u32> = Vec.filled(words.words.len(), 0u32)
+    let out: Vec<(Vec<u8>, bool, u8)> = []
+    for k in 0..links.len() {
+        let text: Vec<u8> = []
+        let cut = false
+        // letters under it, should none of their words be its own
+        let letters: Vec<u8> = []
+        for a in links[k].areas {
+            // words of a strip come in the order of the page, and a high word is in several strips
+            let found: Vec<u64> = []
+            for b in bands.of(a.y0)..bands.of(a.y1) + 1 {
+                let (from, to) = (bands.starts[b].to_u64(), bands.starts[b + 1].to_u64())
+                if !doc.spend(to - from + 1) {
+                    doc.limit_hits += 1
+                    return out
+                }
+                for i in from..to {
+                    let n = bands.order[i].to_u64()
+                    let w = words.words[n]
+                    if taken[n] != k.to_u32() + 1 && w.x1 >= a.x0 && w.x0 <= a.x1 && w.bottom >= a.y0 && w.top <= a.y1 {
+                        taken[n] = k.to_u32() + 1
+                        found.push(n)
+                    }
+                }
+            }
+            found.sort()
+            for n in found {
+                let w = words.words[n]
+                let marks: Vec<u32> = []
+                let any = false
+                for m in w.first..w.first + w.count {
+                    let under = is_under(page.chars[words.members[m].to_u64()], a)
+                    marks.push(if under { 1 } else { 0 })
+                    if under && text.len() == 0 && letters.len() < MAX_LETTERS {
+                        let c = page.chars[words.members[m].to_u64()]
+                        push_all(mut letters, page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()])
+                    }
+                    any = any || under
+                }
+                let _ = doc.spend(w.count)
+                if !any {
+                    // another area of the link may have it
+                    taken[n] = 0
+                    continue
+                }
+                let parts: Vec<LinkSpan> = []
+                let whole = words.text.view_of()[w.at..w.at + w.len]
+                linked_parts(page.chars.view_of(), words.members.view_of()[w.first..w.first + w.count], page.text.view_of(), mut marks, whole, 0, mut parts)
+                // dots that lead to a page number say nothing
+                if parts.len() == 0 || is_blank(whole) || (whole.len() != 2 && all_dots(whole)) {
+                    continue
+                }
+                if text.len() > MAX_LINK_TEXT {
+                    cut = true
+                    break
+                }
+                if text.len() > 0 {
+                    text.push(' ')
+                }
+                let last = parts[parts.len() - 1]
+                push_all(mut text, whole[parts[0].at..last.at + last.len])
+            }
+        }
+        if text.len() == 0 && !is_blank(letters.view_of()) {
+            text = move letters
+        }
+        let _ = doc.spend(text.len())
+        let under = UNDER_TEXT
+        if text.len() == 0 {
+            // these comparisons are the cheapest work there is
+            if !doc.spend((page.images.len() + page.shapes.len()) / 4 + 1) {
+                doc.limit_hits += 1
+                return out
+            }
+            under = what_is_under(page, links[k].areas)
+        }
+        out.push((text, cut, under))
+    }
+    out
+}
+
+/// Text of the file in a line of its own: nothing in it passes unseen or turns the order of the rest.
+priv fn push_plainly(mut out: std.bytes.Bytes, t: [u8]) {
+    let i: u64 = 0
+    while i < t.len() {
+        let read = character_at(t, i)
+        let c = read.0
+        if is_control(c) || shows_nothing(c) || c == 0x2028 || c == 0x2029 {
+            let one: Vec<u8> = []
+            for b in t[i..i + read.1] {
+                push_escaped(mut one, b)
+            }
+            out.push_bytes(one.view_of())
+        } else {
+            out.push_bytes(t[i..i + read.1])
+        }
+        i += read.1
+    }
+}
+
+/// The target of a link for a line of the plain form.
+priv fn push_target(mut out: std.bytes.Bytes, l: Link) {
+    if l.kind == LINK_PAGE {
+        if l.page == 0 {
+            out.push_str("nowhere")
+        } else {
+            out.push_str("#page=${l.page}")
+        }
+        return
+    }
+    if l.kind == LINK_WEB || l.kind == LINK_MAIL || l.kind == LINK_PHONE || l.kind == LINK_DATA || l.kind == LINK_OTHER {
+        out.push_bytes(plain_address(l.target).view_of())
+    } else {
+        push_plainly(mut out, std.bytes.of_str(l.target).view_of())
+    }
+    if l.cut {
+        out.push_str("…")
+    }
+    if l.kind == LINK_FILE && l.page != 0 {
+        out.push_str("#page=${l.page}")
+    } else if l.kind == LINK_FILE && l.name.len() > 0 {
+        out.push_byte('#')
+        push_plainly(mut out, std.bytes.of_str(l.name).view_of())
+    }
+}
+
+priv fn push_box(mut out: std.bytes.Bytes, b: Box4) {
+    out.push_byte('[')
+    json_number(mut out, b.x0)
+    out.push_byte(',')
+    json_number(mut out, b.y0)
+    out.push_byte(',')
+    json_number(mut out, b.x1)
+    out.push_byte(',')
+    json_number(mut out, b.y1)
+    out.push_byte(']')
+}
+
+priv fn push_link_object(mut out: std.bytes.Bytes, l: Link, text: [u8], cut: bool, under: u8) {
+    out.push_str("{\"from\":\"")
+    out.push_str(l.source_name())
+    out.push_str("\",\"kind\":\"")
+    out.push_str(l.kind_name())
+    out.push_str("\",\"target\":")
+    if l.kind == LINK_PAGE && l.page == 0 {
+        out.push_str("null")
+    } else if l.kind == LINK_PAGE {
+        out.push_str("\"#page=${l.page}\"")
+    } else {
+        json_text(mut out, l.target)
+    }
+    if l.cut {
+        out.push_str(",\"target_cut\":true")
+    }
+    if l.kind == LINK_PAGE || l.page != 0 {
+        out.push_str(",\"to_page\":")
+        if l.page == 0 {
+            out.push_str("null")
+        } else {
+            out.push_u64(l.page)
+        }
+    }
+    if l.left is .Some(x) {
+        number_field(mut out, ",\"to_x\":", x)
+    }
+    if l.top is .Some(y) {
+        number_field(mut out, ",\"to_top\":", y)
+    }
+    if l.name.len() > 0 {
+        out.push_str(",\"name\":")
+        json_text(mut out, l.name)
+    }
+    out.push_str(",\"text\":")
+    json_string(mut out, text)
+    if cut {
+        out.push_str(",\"text_cut\":true")
+    }
+    if l.from == FROM_BOOKMARK {
+        out.push_str(",\"level\":")
+        out.push_u64(l.level)
+        out.push_byte('}')
+        return
+    }
+    out.push_str(",\"over\":\"")
+    out.push_str(UNDER_NAMES[under.to_u64()].clone())
+    out.push_str("\",\"box\":")
+    if l.areas.len() == 0 {
+        out.push_str("null")
+    } else {
+        let all = l.areas[0]
+        for a in l.areas {
+            all = union_of(all, a)
+        }
+        push_box(mut out, all)
+    }
+    if l.areas.len() > 1 {
+        out.push_str(",\"areas\":[")
+        for i in 0..l.areas.len() {
+            if i > 0 {
+                out.push_byte(',')
+            }
+            push_box(mut out, l.areas[i])
+        }
+        out.push_byte(']')
+    }
+    out.push_str(if l.hidden { ",\"hidden\":true}" } else { "}" })
+}
+
+/// One line of the plain form: page, where it is from, kind, target and text.
+priv fn push_link_line(mut out: std.bytes.Bytes, job: Job, page: str, l: Link, text: [u8], cut: bool, under: u8) {
+    if job.named {
+        out.push_str(job.name)
+        out.push_byte('\t')
+    }
+    out.push_str(page)
+    out.push_byte('\t')
+    out.push_str(l.source_name())
+    out.push_byte('\t')
+    out.push_str(l.kind_name())
+    out.push_byte('\t')
+    push_target(mut out, l)
+    out.push_byte('\t')
+    push_plainly(mut out, text)
+    if cut {
+        out.push_str("…")
+    }
+    if l.from != FROM_BOOKMARK && under != UNDER_TEXT {
+        // no text of the file has this place to itself
+        out.push_str(if under == UNDER_PICTURE { "(picture)" } else { "(nothing)" })
+    }
+    out.push_byte('\n')
+}
+
+/// The links of one page in the chosen format. True when a limit left some out.
+pub fn links_value(mut doc: Document, page: PageContent, links: Vec<Link>, o: Options, mut out: std.bytes.Bytes, job: Job, number: u64) -> bool {
+    let json = o.format == FORMAT_JSON || o.format == FORMAT_JSONL
+    let texts = if links.len() > 0 { texts_under(mut doc, page, links, o) } else { [] }
+    if json {
+        out.push_byte('[')
+    }
+    for k in 0..texts.len() {
+        if json {
+            if k > 0 {
+                out.push_byte(',')
+            }
+            push_link_object(mut out, links[k], texts[k].0.view_of(), texts[k].1, texts[k].2)
+        } else {
+            push_link_line(mut out, job, "$number", links[k], texts[k].0.view_of(), texts[k].1, texts[k].2)
+        }
+    }
+    if json {
+        out.push_byte(']')
+    }
+    texts.len() < links.len()
+}
+
+/// The bookmarks in the chosen format: a list, or lines.
+pub fn bookmarks_value(links: Vec<Link>, format: u8, mut out: std.bytes.Bytes, job: Job) {
+    let json = format == FORMAT_JSON || format == FORMAT_JSONL
+    if json {
+        out.push_byte('[')
+    }
+    for k in 0..links.len() {
+        let title = std.bytes.of_str(links[k].title)
+        if json {
+            if k > 0 {
+                out.push_byte(',')
+            }
+            push_link_object(mut out, links[k], title.view_of(), false, UNDER_TEXT)
+        } else {
+            push_link_line(mut out, job, "-", links[k], title.view_of(), false, UNDER_TEXT)
+        }
+    }
+    if json {
+        out.push_byte(']')
+    }
+}

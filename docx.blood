@@ -66,8 +66,13 @@ pub fn read_package(a: zip.Archive, opts: zip.Options, html: bool) -> Vec<Block>
         let data = a.bytes("word/styles.xml",opts)?
         style_map(data.view_of(),mut links)?
     }
-    let path = "word/_rels/document.xml.rels"
-    if html && a.find(path) is .Some(_) {
+    if html { read_rels(a,opts,"word/_rels/document.xml.rels",mut links)? }
+    let doc = a.bytes("word/document.xml", opts)?
+    parse_links(doc.view_of(), links)?
+}
+
+fn read_rels(a: zip.Archive, opts: zip.Options, path: str, mut links: Map<str,str>) fails { xml.Error, zip.Error } {
+    if a.find(path) is .Some(_) {
         let rels = a.bytes(path, opts)?
         let scanner = xml.Scanner.new()
         scanner.push(rels)
@@ -96,8 +101,6 @@ pub fn read_package(a: zip.Archive, opts: zip.Options, html: bool) -> Vec<Block>
             }
         }
     }
-    let doc = a.bytes("word/document.xml", opts)?
-    parse_links(doc.view_of(), links)?
 }
 
 pub fn rgb(v: str) -> bool {
@@ -115,6 +118,9 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
     let blocks: Vec<Block> = []
     // table state
     let tbl_depth: u64 = 0
+    let nested_para: u64 = 0
+    let fallback: u64 = 0
+    let counters: Map<str,u64> = Map.new()
     let cur_rows: Vec<Vec<Vec<Para>>> = []
     let cur_row: Vec<Vec<Para>> = []
     let cur_cell: Vec<Para> = []
@@ -145,6 +151,12 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
             .Token { token } => {
                 let buf = s.buffer()
                 let kind = token.kind
+                if token.named(buf,"Fallback") {
+                    if kind is .StartTag { fallback += 1 }
+                    if kind is .EndTag && fallback > 0 { fallback -= 1 }
+                    continue
+                }
+                if fallback > 0 { continue }
                 if kind is .StartTag | .EmptyTag {
                     if token.named(buf, "tbl") {
                         if kind is .StartTag {
@@ -163,6 +175,10 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                         if n > 0 && n <= 16384 { span = n }
                     } else if tbl_depth == 1 && token.named(buf, "vMerge") {
                         vertical = if office_blood.attr_str(token.attr(buf, "val"), buf) == "restart" { "restart" } else { "continue" }
+                    } else if in_run && (token.named(buf,"footnoteReference") || token.named(buf,"endnoteReference")) {
+                        let kind_name = if token.named(buf,"footnoteReference") { "footnote" } else { "endnote" }
+                        let id = office_blood.attr_num(token.attr(buf,"id"),buf)
+                        cur_runs.push(Run { image: "", text: "[${id}]", css: "vertical-align:super;font-size:smaller;", href: "#${kind_name}-${id}", bold: false, italic: false })
                     } else if in_run && token.named(buf, "extent") {
                         width = office_blood.attr_num(token.attr(buf, "cx"), buf) / 9525
                     } else if in_run && token.named(buf, "blip") {
@@ -173,9 +189,14 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                             cur_runs.push(Run { image: image, text: "", css: size, href: href.clone(), bold: false, italic: false })
                         }
                     } else if token.named(buf, "p") {
+                        // Flatten text boxes without losing the rest of the outer paragraph.
+                        if in_para {
+                            if kind is .StartTag { nested_para += 1 }
+                            continue
+                        }
                         if kind is .EmptyTag {
                             let p = Para { span: span, vertical: vertical.clone(), align: "", style: "", runs: [], list: false, list_level: 0 }
-                            if tbl_depth == 1 { cur_cell.push(p) } else { blocks.push(Block.Para { para: p }) }
+                            if tbl_depth > 0 { cur_cell.push(p) } else { blocks.push(Block.Para { para: p }) }
                         } else {
                             in_para = true
                             align = ""
@@ -286,16 +307,29 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                     } else if token.named(buf, "tc") {
                         if tbl_depth == 1 { cur_row.push(cur_cell.clone()) }
                     } else if token.named(buf, "p") {
+                        if nested_para > 0 {
+                            nested_para -= 1
+                            cur_runs.push(Run { text: " ", bold: false, italic: false, image: "", css: "", href: "" })
+                            continue
+                        }
                         if in_para {
                             if list_id == "0" { cur_list = false }
                             else if !list_id.is_empty() {
                                 let abstract_id = links.lookup("abstract:${list_id}") ?? ""
-                                let fmt = links.lookup("fmt:${abstract_id}:${cur_list_level}") ?? ""
+                                let key = "${list_id}:${cur_list_level}"
+                                let fmt = links.lookup("override:${key}") ?? (links.lookup("fmt:${abstract_id}:${cur_list_level}") ?? "")
                                 cur_list = fmt != "none"
-                                if fmt == "decimal" { cur_style = "ListNumber${list_id}" }
+                                if fmt == "decimal" || fmt == "upperLetter" || fmt == "lowerLetter" {
+                                    let initial = links.lookup("start:${key}") ?? (links.lookup("initial:${abstract_id}:${cur_list_level}") ?? "1")
+                                    let idx = counters.lookup(key) ?? (std.num.parse_u64(initial) ?? 1)
+                                    let n = if idx > 2147483647 { 1 } else { idx }
+                                    counters.insert(key,n+1)
+                                    let marker = if fmt == "upperLetter" { "A" } else if fmt == "lowerLetter" { "a" } else { "1" }
+                                    cur_style = "ListNumber:${marker}:${n}"
+                                }
                             }
                             let p = Para { span: span, vertical: vertical.clone(), align: align.clone(), style: cur_style.clone(), runs: cur_runs.clone(), list: cur_list, list_level: cur_list_level }
-                            if tbl_depth == 1 { cur_cell.push(p) } else { blocks.push(Block.Para { para: p }) }
+                            if tbl_depth > 0 { cur_cell.push(p) } else { blocks.push(Block.Para { para: p }) }
                         }
                         in_para = false
                     } else if token.named(buf, "r") {
@@ -356,6 +390,22 @@ fn html_tag(style: str) -> str {
     else { "p" }
 }
 
+fn list_prefix(style: str, ordinal: u64) -> str {
+    if ordinal == 0 { return "- " }
+    let parts = style.split(":")
+    let n = std.num.parse_u64(parts.get_cloned(2) ?? "") ?? ordinal
+    let marker = parts.get_cloned(1) ?? ""
+    if (marker == "A" || marker == "a") && n > 0 {
+        let text = office_blood.xlsx.col_letters(n - 1)
+        let label: str = ""
+        for c in text.chars() {
+            if marker == "a" { label.push_scalar(c+32) } else { label.push_scalar(c) }
+        }
+        return "${label}. "
+    }
+    "${n}. "
+}
+
 pub fn to_text(blocks: Vec<Block>) -> str {
     let out: str = ""
     let ordinal: u64 = 0
@@ -366,7 +416,7 @@ pub fn to_text(blocks: Vec<Block>) -> str {
                 if para.list && para.style.starts_with("ListNumber") { ordinal += 1 } else { ordinal = 0 }
                 if para.list {
                     for _ in 0..para.list_level { out.push("  ") }
-                    if ordinal > 0 { out.push("${ordinal}. ") } else { out.push("- ") }
+                    out.push(list_prefix(para.style,ordinal))
                 }
                 out.push(para_text(para))
                 out.push("\n")
@@ -425,7 +475,7 @@ pub fn to_markdown(blocks: Vec<Block>) -> str {
                 if !line.trim().is_empty() {
                     if para.list {
                         for _ in 0..para.list_level { out.push("  ") }
-                        if ordinal > 0 { out.push("${ordinal}. ") } else { out.push("- ") }
+                        out.push(list_prefix(para.style,ordinal))
                     } else {
                         out.push(md_heading(para.style))
                     }
@@ -506,6 +556,13 @@ pub fn to_html(blocks: Vec<Block>) -> str {
                         in_list = true
                     }
                     out.push("<li")
+                    if numbered && para.style.starts_with("ListNumber:") {
+                        let parts = para.style.split(":")
+                        let n = std.num.parse_u64(parts.get_cloned(2) ?? "") ?? 1
+                        let marker = parts.get_cloned(1) ?? ""
+                        out.push(" value='${n}'")
+                        if marker == "A" || marker == "a" { out.push(" type='${marker}'") }
+                    }
                     if !para.align.is_empty() { out.push(" style='text-align:${para.align}'") }
                     out.push(">")
                     out.push(html_runs(para))
@@ -903,4 +960,10 @@ test "alignment and highlighting stop at paragraph and run boundaries" {
     assert page.contains("<p style='text-align:justify'>")
     assert page.contains("background-color:#00FF00;")
     assert page.contains("A</span>B</p>\n<p>C</p>")
+}
+
+test "text after a nested text box survives" {
+    let xml = "<p><r><t>Before</t></r><r><txbxContent><p><r><t>Inside</t></r></p></txbxContent></r><hyperlink><r><t>After</t></r></hyperlink></p>"
+    let text = to_text(parse(std.bytes.of_str(xml))?)
+    assert text.contains("Before") && text.contains("Inside") && text.contains("After")
 }
