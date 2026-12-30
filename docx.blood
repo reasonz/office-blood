@@ -213,7 +213,7 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                         if v <= 100000 && grid_width <= 100000 { grid_width += v; grid.push("<col style='width:${v.to_f64()/20.0}pt'>") }
                     } else if tbl_depth == 1 && !in_para && token.named(buf,"jc") {
                         let side = office_blood.attr_str(token.attr(buf,"val"),buf)
-                        if side == "right" { table_css = "margin-left:auto;" }
+                        if side == "right" || side == "end" { table_css = "margin-left:auto;" }
                         if side == "center" { table_css = "margin-left:auto;margin-right:auto;" }
                     } else if tbl_depth == 1 && !in_para && token.named(buf,"tcW") {
                         let v = office_blood.attr_num(token.attr(buf,"w"),buf)

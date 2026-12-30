@@ -87,7 +87,8 @@ fn drawing_html(a: zip.Archive,opts: zip.Options,path: str,sheets: Vec<Sheet>,la
                 if !html.is_empty() { out.push("<figure style='${style}'>${html}</figure>") }
             } else if target.starts_with("/xl/media/") {
                 let src = office_blood.media_url(a,opts,"xl",target)?
-                if !src.is_empty() { out.push("<img alt='' style='max-width:100%' src='${src}'>") }
+                let css = positions.lookup(target) ?? "max-width:100%"
+                if !src.is_empty() { out.push("<img alt='' style='${css}' src='${src}'>") }
             }
         }
     }
@@ -101,6 +102,7 @@ test "worksheet chart ranges and embedded images render together" {
         assert html.contains("data:image/png;base64,")
         assert html.contains(">1月</text>")
         assert html.contains(">35</text>")
+        assert html.contains("left:192.0px;top:20.0px;")
     }
 }
 
@@ -134,7 +136,7 @@ fn comments_html(data: [u8]) -> str fails { xml.Error } {
     out
 }
 
-// Convert two-cell anchors to CSS pixels using the rendered sheet metrics.
+// Convert one- and two-cell anchors to CSS pixels using the rendered sheet metrics.
 fn chart_positions(data: [u8],rels: [u8],layout: GridLayout,mut positions: Map<str,str>) fails { xml.Error } {
     let names: Map<str,str> = Map.new()
     let links = xml.Scanner.new()
@@ -146,7 +148,7 @@ fn chart_positions(data: [u8],rels: [u8],layout: GridLayout,mut positions: Map<s
                 let b = links.buffer()
                 if !(token.kind is .StartTag | .EmptyTag) || !token.named(b,"Relationship") { continue }
                 let target = office_blood.attr_str(token.attr(b,"Target"),b)
-                let path = if target.starts_with("../charts/") { "/xl/${target[3..]}" } else { target.clone() }
+                let path = if target.starts_with("../") { "/xl/${target[3..]}" } else { target.clone() }
                 names.insert(office_blood.attr_str(token.attr(b,"Id"),b),path)
             },
             .NeedMore | .Eof => break,
@@ -160,18 +162,24 @@ fn chart_positions(data: [u8],rels: [u8],layout: GridLayout,mut positions: Map<s
     let x: Vec<f64> = [0.0,0.0]
     let y: Vec<f64> = [0.0,0.0]
     let active = false
+    let single = false
     loop {
         match s.next()? {
             .Token { token } => {
                 let b = s.buffer()
                 if token.kind is .StartTag | .EmptyTag {
-                    if token.named(b,"twoCellAnchor") { active = true; x = [0.0,0.0]; y = [0.0,0.0] }
+                    if token.named(b,"twoCellAnchor") || token.named(b,"oneCellAnchor") { single = token.named(b,"oneCellAnchor"); side = 0; active = true; x = [0.0,0.0]; y = [0.0,0.0] }
                     if !active { continue }
                     if token.named(b,"from") { side = 0 }
                     if token.named(b,"to") { side = 1 }
                     for f in ["col","row","colOff","rowOff"] { if token.named(b,f) { field = f.clone() } }
-                    if token.named(b,"chart") {
-                        let path = names.lookup(office_blood.attr_str(token.attr(b,"id"),b)) ?? ""
+                    if single && token.named(b,"ext") && token.attr(b,"cx") is .Some(_) {
+                        x[1] = x[0] + office_blood.attr_num(token.attr(b,"cx"),b).to_f64()/9525.0
+                        y[1] = y[0] + office_blood.attr_num(token.attr(b,"cy"),b).to_f64()/9525.0
+                    }
+                    if token.named(b,"chart") || token.named(b,"blip") {
+                        let key = if token.named(b,"chart") { "id" } else { "embed" }
+                        let path = names.lookup(office_blood.attr_str(token.attr(b,key),b)) ?? ""
                         let w = x[1]-x[0]
                         let h = y[1]-y[0]
                         if !path.is_empty() && w > 0.0 && h > 0.0 {
@@ -191,7 +199,7 @@ fn chart_positions(data: [u8],rels: [u8],layout: GridLayout,mut positions: Map<s
                     else if field == "rowOff" { y[side] += n.to_f64()/9525.0 }
                 } else if token.kind is .EndTag {
                     field = ""
-                    if token.named(b,"twoCellAnchor") { active = false }
+                    if token.named(b,"twoCellAnchor") || token.named(b,"oneCellAnchor") { active = false }
                 }
             },
             .NeedMore | .Eof => break,

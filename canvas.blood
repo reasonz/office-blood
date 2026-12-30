@@ -458,7 +458,10 @@ fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str
                         if !placeholder.is_empty() { font.push(theme.lookup("font:${placeholder}") ?? "") }
                         if geometry == "ellipse" { fill.push("border-radius:50%;") }
                         if geometry == "roundRect" { fill.push("border-radius:1.5cqw;") }
-                        if !fill.is_empty() && align.is_empty() { align = "text-align:center;" }
+
+                        if !content.starts_with("<img") && !content.starts_with("<svg") && !content.starts_with("<table") {
+                            font.push("box-sizing:border-box;padding:0.4cqw 0.8cqw;")
+                        }
                         let box = frame(x,y,cx.to_f64(),cy.to_f64(),view)
                         objects.push("<div class='obj' style='${box}${fill}${font}${align}${transform}'><div>${content}</div></div>\n")
                     }

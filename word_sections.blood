@@ -87,7 +87,7 @@ pub fn document_html(a: zip.Archive, opts: zip.Options, blocks: Vec<Block>) -> s
         defaults.push(inherited(map,map.lookup("@paragraph") ?? ""))
     }
     if !paper.is_empty() {
-        page = page.replace("</style>","body{box-sizing:border-box;max-width:100%;${paper}${margins}line-height:1.15;font:11pt/1.15 Calibri,Arial,sans-serif;color:black;${defaults}}p,td,th{position:relative}p{margin:0 0 8pt}h3,h4,h5,h6{margin:0}p:empty{min-height:1em;margin:0}td,th{padding:0 5.4pt;box-sizing:border-box;vertical-align:top;border-block:var(--row,1px solid #b8bec6);border-inline:var(--col,1px solid #b8bec6)}th{font-weight:inherit;background:transparent;text-align:inherit}h1,h2{border:0;padding:0}table{margin:0;table-layout:fixed}</style>")
+        page = page.replace("</style>","body{box-sizing:border-box;max-width:100%;${paper}${margins}line-height:1.15;font:11pt/1.15 Calibri,Arial,sans-serif;color:black;${defaults}}p,td,th{position:relative}p{margin:0 0 8pt}h3,h4,h5,h6{margin:0}p:empty{min-height:1.15em;margin:0 0 6pt}td,th{padding:0 5.4pt;box-sizing:border-box;vertical-align:top;border-block:var(--row,1px solid #b8bec6);border-inline:var(--col,1px solid #b8bec6)}th{font-weight:inherit;background:transparent;text-align:inherit}h1,h2{border:0;padding:0}table{margin:0;table-layout:fixed}</style>")
     }
     if a.find(rels) is .None { return page }
     let s = xml.Scanner.new()
