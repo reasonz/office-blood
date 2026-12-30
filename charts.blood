@@ -54,3 +54,72 @@ fn series_svg(kind: str, name: str, labels: Vec<str>, values: Vec<f64>, lo: f64,
     out.push("</svg>")
     out
 }
+
+fn grouped_columns(labels: Vec<str>, sets: Vec<Vec<f64>>, names: Vec<str>) -> str {
+    let lo: f64 = 0.0
+    let hi: f64 = 0.0
+    for series in sets {
+        if series.len() != labels.len() { return "" }
+        for v in series {
+            if v < lo { lo = v }
+            if v > hi { hi = v }
+        }
+    }
+    if hi <= lo || labels.is_empty() { return "" }
+    let colors: Vec<str> = ["4472C4","ED7D31","A5A5A5","FFC000","5B9BD5","70AD47"]
+    let step = 420.0/labels.len().to_f64()
+    let bar = step*0.72/sets.len().to_f64()
+    let scale = 204.0/(hi-lo)
+    let zero = 24.0+hi*scale
+    let svg: str = "<svg role='img' viewBox='0 0 480 300' width='100%' height='100%' font-size='12'>"
+    for i in 0..5 {
+        let y = 24.0 + i.to_f64()*51.0
+        svg.push("<path d='M36 ${y}H456' stroke='#ddd'/>")
+    }
+    for j in 0..labels.len() {
+        let mid = 36.0 + step*(j.to_f64()+0.5)
+        svg.push("<text x='${mid}' y='248' text-anchor='middle'>${office_blood.html_esc(labels[j])}</text>")
+    }
+    for i in 0..sets.len() {
+        let color = colors[i%colors.len()]
+        let lx = 36.0 + i.to_f64()*420.0/sets.len().to_f64()
+        svg.push("<rect x='${lx}' y='270' width='10' height='10' fill='#${color}'/><text x='${lx+14.0}' y='280'>${office_blood.html_esc(names[i])}</text>")
+        for j in 0..labels.len() {
+            let v = sets[i][j]
+            let x = 36.0 + step*(j.to_f64()+0.14) + bar*i.to_f64()
+            let y = if v > 0.0 { zero-v*scale } else { zero }
+            svg.push("<rect x='${x}' y='${y}' width='${bar*0.95}' height='${std.f64.abs(v)*scale}' fill='#${color}'><title>${office_blood.xlsx.fe_fmt(v)}</title></rect>")
+        }
+    }
+    svg.push("</svg>")
+    svg
+}
+
+fn scatter_plot(labels: Vec<str>, values: Vec<f64>, name: str, lines: bool) -> str {
+    if labels.len() != values.len() || values.is_empty() { return "" }
+    let xs: Vec<f64> = []
+    let xmin: f64 = 0.0
+    let xmax: f64 = 0.0
+    let ymin: f64 = 0.0
+    let ymax: f64 = 0.0
+    for i in 0..labels.len() {
+        let x = std.num.parse_f64(labels[i]) ?? i.to_f64()
+        xs.push(x)
+        if x < xmin { xmin = x }
+        if x > xmax { xmax = x }
+        if values[i] < ymin { ymin = values[i] }
+        if values[i] > ymax { ymax = values[i] }
+    }
+    let dx = if xmax == xmin { 1.0 } else { xmax-xmin }
+    let dy = if ymax == ymin { 1.0 } else { ymax-ymin }
+    let points: str = ""
+    let dots: str = ""
+    for i in 0..xs.len() {
+        let x = 32.0+416.0*(xs[i]-xmin)/dx
+        let y = 254.0-210.0*(values[i]-ymin)/dy
+        points.push("${x},${y} ")
+        dots.push("<circle cx='${x}' cy='${y}' r='4' fill='#4472C4'><title>${xs[i]}, ${values[i]}</title></circle>")
+    }
+    let line = if lines { "<polyline points='${points}' fill='none' stroke='#4472C4' stroke-width='2'/>" } else { "" }
+    "<svg role='img' viewBox='0 0 480 300' width='100%' height='100%'><text x='240' y='22' text-anchor='middle'>${office_blood.html_esc(name)}</text><path d='M32 44V254H448' stroke='#999' fill='none'/>${line}${dots}</svg>"
+}

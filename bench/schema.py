@@ -45,11 +45,16 @@ with TemporaryDirectory() as tmp:
     check('duplicate-body',d,w,'</w:body>','</w:body><w:body/>')
     check('run-under-body',d,w,'<w:body>','<w:body><w:r/>')
     x='xl/workbook.xml'
+    check('forbidden-sheet-character',excel,x,'name="Sheet1"','name="A/B"')
+    check('long-sheet-name',excel,x,'name="Sheet1"','name="'+'A'*32+'"')
+    check('no-visible-sheet',excel,x,'sheetId="1"','sheetId="1" state="hidden"')
+    check('cell-column-limit',excel,'xl/worksheets/sheet1.xml','r="A1"','r="XFE1"')
     check('missing-sheet-name',excel,x,'name="Sheet1"','')
     check('invalid-sheet-id',excel,x,'sheetId="1"','sheetId="bad"')
     check('invalid-state',excel,x,'sheetId="1"','sheetId="1" state="bad"')
     check('unknown-workbook-child',excel,x,'</workbook>','<unknown/></workbook>')
     slide='ppt/slides/slide1.xml'
+    check('duplicate-shape-id',p,slide,'id="2"','id="1"')
     check('missing-shape-id',p,slide,'id="1"','')
     check('missing-shape-name',p,slide,'name=""','')
     check('bad-slide-order',p,slide,'<p:cSld>','<p:timing/><p:cSld>')

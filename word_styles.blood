@@ -23,8 +23,13 @@ fn style_map(data: [u8], mut dict: Map<str,str>) fails { xml.Error } {
                 let b = s.buffer()
                 let k = token.kind
                 if k is .StartTag | .EmptyTag {
-                    if token.named(b,"style") {
+                    if token.named(b,"rPrDefault") {
+                        key = "@defaults"; css = ""
+                    } else if token.named(b,"style") {
                         key = office_blood.attr_str(token.attr(b,"styleId"),b)
+                        if office_blood.attr_str(token.attr(b,"type"),b) == "paragraph" && office_blood.attr_num(token.attr(b,"default"),b) == 1 {
+                            dict.insert("@paragraph",key.clone())
+                        }
                         css = ""
                     } else if !key.is_empty() {
                         let v = office_blood.attr_str(token.attr(b,"val"),b)
@@ -54,7 +59,7 @@ fn style_map(data: [u8], mut dict: Map<str,str>) fails { xml.Error } {
                     }
                 } else if k is .EndTag {
                     if token.named(b,"rPr") { in_run = false }
-                    if token.named(b,"style") {
+                    if token.named(b,"style") || token.named(b,"rPrDefault") {
                         dict.insert("css:${key}",css.clone())
                         key = ""
                     }

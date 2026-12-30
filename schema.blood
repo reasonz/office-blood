@@ -12,6 +12,13 @@ fn tables() -> Map<str,str> {
 }
 
 fn valid(v: str, kind: str) -> bool {
+    if kind.starts_with("S") {
+        let limits = kind[1..].clone().split(":")
+        if limits.len() != 2 { return false }
+        let n: u64 = 0
+        for c in v.chars() { n += 1 }
+        return n >= (std.num.parse_u64(limits[0]) ?? 0) && n <= (std.num.parse_u64(limits[1]) ?? std.u64.MAX)
+    }
     if kind.starts_with("X") {
         if v.len() % 2 != 0 { return false }
         if kind.len() > 1 && v.len()/2 != (std.num.parse_u64(kind[1..]) ?? 0) { return false }
@@ -111,6 +118,9 @@ fn scan(file: str, data: [u8], index: Map<str,str>, mut errors: Vec<str>) -> boo
     let frames: Vec<Frame> = []
     let target = index.lookup("P /${file}") ?? expected(file)
     let seen: Map<str,bool> = Map.new()
+    let sheet_count: u64 = 0
+    let visible_sheet = false
+    let row_number: u64 = 0
     let root = false
     let checked = false
     loop {
@@ -144,10 +154,31 @@ fn scan(file: str, data: [u8], index: Map<str,str>, mut errors: Vec<str>) -> boo
                     let prefix = std.text.from_utf8_slice(token.prefix(b))?
                     let local = std.text.from_utf8_slice(token.local(b))?
                     let tag = "${ns.lookup(prefix) ?? "?"}:${local}"
-                    if tag == "x:sheet" || tag == "p:sldId" || tag == "w:comment" || tag == "v:rect" || tag == "v:shape" {
+                    if tag == "x:sheet" {
+                        sheet_count += 1
+                        let state = office_blood.attr_str(token.attr_qualified(b,"state"),b)
+                        if state.is_empty() || state == "visible" { visible_sheet = true }
+                        let name = office_blood.attr_str(token.attr_qualified(b,"name"),b)
+                        let key = "sheet/${std.text.lower(name)}"
+                        if !sheet_name(name) { errors.push("${file} invalid sheet name") }
+                        if seen.contains(key) { errors.push("${file} duplicate sheet name") }
+                        seen.insert(key,true)
+                    }
+                    if tag == "x:row" {
+                        row_number = 0
+                        if token.attr_qualified(b,"r") is .Some(attr) {
+                            row_number = std.num.parse_u64(attr.value(b)) ?? 0
+                            if row_number == 0 || row_number > 1048576 { errors.push("${file} row outside worksheet") }
+                        }
+                    }
+                    if tag == "x:c" && token.attr_qualified(b,"r") is .Some(attr) {
+                        let address = attr.value(b)
+                        if !cell_address(address,row_number) { errors.push("${file} invalid cell address ${address}") }
+                    }
+                    if tag == "x:sheet" || (tag == "p:cNvPr" && file.starts_with("ppt/slides/")) || tag == "p:sldId" || tag == "w:comment" || tag == "v:rect" || tag == "v:shape" {
                         let field = if tag == "x:sheet" { "sheetId" } else { "id" }
                         let ident = office_blood.attr_str(token.attr_qualified(b,if tag == "w:comment" { "w:id" } else { field }),b)
-                        if !ident.is_empty() {
+                        if !ident.is_empty() && id_scope(frames,tag) {
                             if seen.contains("${tag}/${ident}") { errors.push("${file} duplicate ${tag} ID ${ident}") }
                             seen.insert("${tag}/${ident}",true)
                         }
@@ -209,6 +240,7 @@ fn scan(file: str, data: [u8], index: Map<str,str>, mut errors: Vec<str>) -> boo
             .NeedMore | .Eof => break,
         }
     }
+    if sheet_count > 0 && !visible_sheet { errors.push("${file} no visible sheet") }
     if !root { errors.push("${file} missing root") }
     checked
 }
@@ -261,4 +293,42 @@ test "binary and integer attribute facets" {
     assert !valid("1.5","Z")
     assert valid("18446744073709551615","Q")
     assert !valid("18446744073709551616","Q")
+}
+
+// Choice and fallback may legitimately reuse the same drawing identifier.
+fn id_scope(frames: Vec<Frame>,tag: str) -> bool {
+    if tag != "p:cNvPr" { return true }
+    for f in frames { if f.tag == "mc:Choice" { return false } }
+    true
+}
+
+fn sheet_name(name: str) -> bool {
+    if name.is_empty() || name.starts_with("'") || name.ends_with("'") { return false }
+    let length: u64 = 0
+    for c in name.chars() {
+        if c == 47 || c == 92 || c == 58 || c == 42 || c == 63 || c == 91 || c == 93 { return false }
+        length += if c > 65535 { 2 } else { 1 }
+    }
+    length <= 31
+}
+
+fn cell_address(address: str,row: u64) -> bool {
+    if address.len() < 2 || address.len() > 10 { return false }
+    let i: u64 = 0
+    while i < address.len() {
+        let c = address.byte(i)
+        if !(c >= 65 && c <= 90 || c >= 97 && c <= 122) { break }
+        i += 1
+    }
+    if i == 0 || i > 3 || i == address.len() || address.byte(i) == 48 { return false }
+    for j in i..address.len() { if address.byte(j) < 48 || address.byte(j) > 57 { return false } }
+    let n = std.num.parse_u64(address[i..]) ?? 0
+    n > 0 && n <= 1048576 && (row == 0 || row == n) && office_blood.xlsx.ref_col(address) < 16384
+}
+
+test "worksheet application constraints and string facets" {
+    assert sheet_name("收入 2026") && !sheet_name("a/b") && !sheet_name("'foo")
+    assert cell_address("XFD1048576",0) && !cell_address("XFE1",1)
+    assert !cell_address("A2",1) && !cell_address("A0",0)
+    assert valid("中文","S2:3") && !valid("中文","S0:1")
 }

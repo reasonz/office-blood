@@ -1,0 +1,83 @@
+namespace office_blood.xlsx
+
+struct GridLayout {
+    columns: str,
+    widths: Map<u64,f64>,
+    default_width: f64,
+    row_sizes: Map<u64,f64>,
+    heights: Map<u64,str>,
+}
+
+fn grid_layout(data: [u8], count: u64) -> GridLayout fails { xml.Error } {
+    let scanner = xml.Scanner.new()
+    scanner.push(data)
+    scanner.finish()
+    let widths: Map<u64,f64> = Map.new()
+    let heights: Map<u64,str> = Map.new()
+    let width: f64 = 64.0
+    let row_sizes: Map<u64,f64> = Map.new()
+    let scale: f64 = 1.0
+    let paper: f64 = 816.0
+    let height: f64 = 1056.0
+    let top: f64 = 0.0
+    let left: f64 = 0.0
+    let center = false
+    let landscape = false
+    let fit = false
+    loop {
+        match scanner.next()? {
+            .Token { token } => {
+                let b = scanner.buffer()
+                if !(token.kind is .StartTag | .EmptyTag) { continue }
+                if token.named(b,"pageMargins") {
+                    let x = std.num.parse_f64(office_blood.attr_str(token.attr(b,"left"),b)) ?? 0.0
+                    let y = std.num.parse_f64(office_blood.attr_str(token.attr(b,"top"),b)) ?? 0.0
+                    if x >= 0.0 && x <= 5.0 { left = 96.0*x }
+                    if y >= 0.0 && y <= 5.0 { top = 96.0*y }
+                } else if token.named(b,"pageSetup") {
+                    if office_blood.attr_num(token.attr(b,"paperSize"),b) == 9 { paper = 794.0; height = 1123.0 }
+                    landscape = office_blood.attr_str(token.attr(b,"orientation"),b) == "landscape"
+                    let zoom = office_blood.attr_num(token.attr(b,"scale"),b)
+                    if zoom >= 10 && zoom <= 400 { scale = zoom.to_f64()/100.0 }
+                } else if token.named(b,"pageSetUpPr") {
+                    fit = office_blood.attr_num(token.attr(b,"fitToPage"),b) == 1
+                } else if token.named(b,"printOptions") {
+                    center = office_blood.attr_num(token.attr(b,"horizontalCentered"),b) == 1
+                } else if token.named(b,"sheetFormatPr") {
+                    let v = std.num.parse_f64(office_blood.attr_str(token.attr(b,"defaultColWidth"),b)) ?? 0.0
+                    if v > 0.0 && v <= 255.0 { width = v * 7.0 }
+                } else if token.named(b,"col") {
+                    let lo = office_blood.attr_num(token.attr(b,"min"),b)
+                    let hi = office_blood.attr_num(token.attr(b,"max"),b)
+                    let v = std.num.parse_f64(office_blood.attr_str(token.attr(b,"width"),b)) ?? 0.0
+                    if lo > 0 && lo <= hi && hi <= 16384 && v > 0.0 && v <= 255.0 {
+                        for i in lo..hi+1 {
+                            if i > count { break }
+                            widths.insert(i,std.f64.round(v * 7.0))
+                        }
+                    }
+                } else if token.named(b,"row") && token.attr(b,"ht") is .Some(at) {
+                    let n = office_blood.attr_num(token.attr(b,"r"),b)
+                    let h = std.num.parse_f64(at.value(b)) ?? 0.0
+                    if n > 0 && h > 0.0 && h <= 410.0 { row_sizes.insert(n,h*4.0/3.0); heights.insert(n," style='height:${h}pt'") }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    let cols: str = ""
+    let total: f64 = 0.0
+    for i in 0..count {
+        let size = widths.lookup(i+1) ?? width
+        cols.push("<col style='width:${size}px'>")
+        total += size
+    }
+    let columns = if cols.is_empty() { "<table>" } else { "<table style='table-layout:fixed;width:${total}px'><colgroup>${cols}</colgroup>" }
+    if landscape { paper = height }
+    let area = paper - left*2.0
+    if fit && area > 0.0 && total*scale > area { scale = area/total }
+    if center && total*scale < area { left = (paper-total*scale)/2.0 }
+    let style = "position:relative;padding-left:${left}px;padding-top:${top}px;width:${paper}px;box-sizing:border-box;"
+    let wrapper = "<div class='sheet-page' style='${style}'><div style='position:relative;zoom:${scale};width:${total}px'>"
+    GridLayout { columns: "${wrapper}${columns}", widths: widths, default_width: width, row_sizes: row_sizes, heights: heights }
+}

@@ -299,18 +299,22 @@ pub fn workbook_html(sheets: Vec<Sheet>, a: zip.Archive, opts: zip.Options) -> s
     let checks: Vec<Vec<Rule>> = []
     let paths = sheet_paths(a,opts)?
     let drawings: Vec<str> = []
+    let layouts: Vec<GridLayout> = []
     let visible: Vec<Sheet> = []
     for i in 0..sheets.len() {
         if i < refs.len() && refs[i].hidden { continue }
         visible.push(sheets[i].clone())
         let path = paths.get_cloned(i) ?? ""
+        let ws = a.bytes(path,opts)?
+        let count: u64 = 0
+        for row in sheets[i].rows { if row.len() > count { count = row.len() } }
+        layouts.push(grid_layout(ws.view_of(),count)?)
         if !styles.dxfs.is_empty() {
-            let ws = a.bytes(path,opts)?
             checks.push(rules(ws.view_of(),styles.dxfs)?)
         }
-        drawings.push(drawing_html(a,opts,path,sheets)?)
+        drawings.push(drawing_html(a,opts,path,sheets,layouts[layouts.len()-1])?)
     }
-    styled_html(visible, styles, checks, drawings)
+    grid_html(visible, styles, checks, drawings,layouts)
 }
 
 test "Excel calendar boundaries and numeric presentation" {

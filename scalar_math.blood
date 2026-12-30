@@ -1,0 +1,113 @@
+namespace office_blood.xlsx
+
+fn scalar_math(name: str,x: f64) -> f64 {
+    match name {
+        "SIN" => std.f64.sin(x),
+        "COS" => std.f64.cos(x),
+        "TAN" => std.f64.tan(x),
+        "ATAN" => std.f64.atan(x),
+        "ASIN" => std.f64.asin(x),
+        "ACOS" => std.f64.acos(x),
+        "EXP" => std.f64.exp(x),
+        "LN" => std.f64.ln(x),
+        "DEGREES" => x * (180.0/3.141592653589793),
+        "RADIANS" => x * (3.141592653589793/180.0),
+        "SINH" => std.f64.sinh(x),
+        "COSH" => std.f64.cosh(x),
+        "TANH" => std.f64.tanh(x),
+        _ => x,
+    }
+}
+
+fn numeric(v: f64, end: u64) -> FOut {
+    if std.f64.is_nan(v) || std.f64.is_infinite(v) { return fe_error("#NUM!",end) }
+    FOut { val: if v == 0.0 { 0.0 } else { v }, err: "", pos: end, vals: [], num_ok: true }
+}
+
+// Excel applies unary signs before percentages and evaluates equal powers left to right.
+fn percent_operand(s: str, pos: u64, rows: Vec<Vec<Cell>>) -> FOut {
+    let result = fe_primary(s,pos,rows)
+    if !result.err.is_empty() { return result }
+    let at = fe_space(s,result.pos)
+    while fe_char_at(s,at) == 37 {
+        result = numeric(result.val/100.0,at+1)
+        at = fe_space(s,result.pos)
+    }
+    result
+}
+
+fn fe_power(s: str,pos: u64,rows: Vec<Vec<Cell>>) -> FOut {
+    let result = percent_operand(s,pos,rows)
+    if !result.err.is_empty() { return result }
+    let at = fe_space(s,result.pos)
+    while fe_char_at(s,at) == 94 {
+        let exponent = percent_operand(s,at+1,rows)
+        if !exponent.err.is_empty() { return exponent }
+        if result.val == 0.0 && exponent.val <= 0.0 {
+            return fe_error(if exponent.val == 0.0 { "#NUM!" } else { "#DIV/0!" },exponent.pos)
+        }
+        result = numeric(std.f64.pow(result.val,exponent.val),exponent.pos)
+        if !result.err.is_empty() { return result }
+        at = fe_space(s,result.pos)
+    }
+    result
+}
+
+fn extra_math(name: str, vals: Vec<f64>, end: u64) -> Option<FOut> {
+    let count = vals.len()
+    let x = vals.get_cloned(0) ?? 0.0
+    let y = vals.get_cloned(1) ?? 0.0
+    if name == "LOG" {
+        if count < 1 || count > 2 { return .Some(fe_error("#VALUE!",end)) }
+        let base = if count == 2 { y } else { 10.0 }
+        if x <= 0.0 || base <= 0.0 { return .Some(fe_error("#NUM!",end)) }
+        if base == 1.0 { return .Some(fe_error("#DIV/0!",end)) }
+        return .Some(numeric(std.f64.ln(x)/std.f64.ln(base),end))
+    }
+    if name == "ATAN2" {
+        if count != 2 { return .Some(fe_error("#VALUE!",end)) }
+        if x == 0.0 && y == 0.0 { return .Some(fe_error("#DIV/0!",end)) }
+        return .Some(numeric(std.f64.atan2(y,x),end))
+    }
+    if name == "GEOMEAN" || name == "HARMEAN" {
+        if count == 0 { return .Some(fe_error("#NUM!",end)) }
+        let total: f64 = 0.0
+        for v in vals {
+            if v <= 0.0 { return .Some(fe_error("#NUM!",end)) }
+            total += if name == "GEOMEAN" { std.f64.ln(v) } else { 1.0/v }
+        }
+        return .Some(numeric(if name == "GEOMEAN" { std.f64.exp(total/count.to_f64()) } else { count.to_f64()/total },end))
+    }
+    let supported = match name {
+        "SIN" | "COS" | "TAN" | "ATAN" | "ASIN" | "ACOS" | "EXP" | "LN" | "DEGREES" | "RADIANS" | "FACT" | "EVEN" | "ODD" | "SINH" | "COSH" | "TANH" => true,
+        _ => false,
+    }
+    if !supported { return .None }
+    if count != 1 { return .Some(fe_error("#VALUE!",end)) }
+    if name == "FACT" {
+        if x < 0.0 || x >= 171.0 { return .Some(fe_error("#NUM!",end)) }
+        let product: f64 = 1.0
+        let n: f64 = 2.0
+        while n <= x { product *= n; n += 1.0 }
+        return .Some(numeric(product,end))
+    }
+    if name == "EVEN" || name == "ODD" {
+        let shift = if name == "ODD" { 1.0 } else { 0.0 }
+        let n = shift - 2.0*std.f64.floor((shift-std.f64.abs(x))/2.0)
+        return .Some(numeric(if x < 0.0 { -n } else { n },end))
+    }
+    .Some(numeric(scalar_math(name,x),end))
+}
+
+test "arithmetic precedence and scalar domains" {
+    let rows: Vec<Vec<Cell>> = []
+    assert eval_formula("2^3^2",rows) == "64"
+    assert eval_formula("100*10%+2^-1",rows) == "10.5"
+    assert eval_formula("FACT(5.9)",rows) == "120"
+    assert eval_formula("ODD(-2)",rows) == "-3"
+    assert eval_formula("EVEN(-3)",rows) == "-4"
+    assert eval_formula("LOG(8,2)",rows) == "3"
+    assert eval_formula("SQRT(-1)",rows) == "#NUM!"
+    assert eval_formula("ACOS(2)",rows) == "#NUM!"
+    assert eval_formula("SIN(0)+COS(0)",rows) == "1"
+}

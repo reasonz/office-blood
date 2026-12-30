@@ -18,7 +18,7 @@ def argument(s):
         return s
 cases=[]
 for address,cell in cells.items():
-    match=re.fullmatch(r'(ROUNDUP|ROUNDDOWN|SIGN|TRUNC|QUOTIENT|ROUND|INT|MOD|ABS|SQRT|LOG10|POWER)\(([^()]*)\)',cell.findtext('{*}f') or '')
+    match=re.fullmatch(r'(ROUNDUP|ROUNDDOWN|SIGN|TRUNC|QUOTIENT|ROUND|INT|MOD|ABS|SQRT|LOG10|POWER|SIN|COS|TAN|ATAN|ATAN2|ASIN|ACOS|EXP|LN|LOG|DEGREES|RADIANS|FACT|EVEN|ODD|SINH|COSH|TANH|GEOMEAN|HARMEAN)\(([^()]*)\)',cell.findtext('{*}f') or '')
     if not match or not number(cell): continue
     args=[argument(x.strip()) for x in match[2].split(',')]
     if all(args):

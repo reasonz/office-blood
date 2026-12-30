@@ -103,6 +103,15 @@ for name,t in types.items():
         key=a['QName']
         kind=a.get('Type','').replace('Value','')
         check={'UInt32':'U','UInt16':'H','Byte':'B','Int32':'I','Int64':'L','Boolean':'T','OnOff':'O','Double':'D'}.get(kind,'-')
+        if kind == 'String':
+            facets=[v for v in a.get('Validators',[]) if v['Name']=='StringValidator']
+            if len(facets)==1 and facets[0].get('IsInitialVersion') and 'UnionId' not in facets[0]:
+                sizes={x.get('Name'):x['Value'] for x in facets[0].get('Arguments',[])
+                       if x.get('Name') in ('MinLength','MaxLength','Length')}
+                if sizes:
+                    lower=sizes.get('Length',sizes.get('MinLength','0'))
+                    upper=sizes.get('Length',sizes.get('MaxLength','4294967295'))
+                    check='S'+lower+':'+upper
         if kind == 'HexBinary':
             widths={arg['Value'] for v in a.get('Validators',[]) if v['Name']=='StringValidator'
                     for arg in v.get('Arguments',[]) if arg.get('Name')=='Length'}

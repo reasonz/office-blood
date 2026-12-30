@@ -51,12 +51,24 @@ pub fn chart_data(data: [u8], sheets: Vec<office_blood.xlsx.Sheet>) -> str fails
     let val_ref: str = ""
     let name_ref: str = ""
     let chart_kind: str = ""
+    let clustered = false
+    let scatter_lines = false
+    let groups: Vec<Vec<f64>> = []
+    let names: Vec<str> = []
+    let categories: Vec<str> = []
+    let series_count: u64 = 0
     let column = false
     loop {
         match s.next()? {
             .Token { token } => {
                 let b = s.buffer()
                 if token.kind is .StartTag | .EmptyTag {
+                    if token.named(b,"scatterChart") { chart_kind = "scatter"; column = false }
+                    if token.named(b,"scatterStyle") {
+                        let style = office_blood.attr_str(token.attr(b,"val"),b)
+                        scatter_lines = style.starts_with("line") || style.starts_with("smooth")
+                    }
+                    if column && token.named(b,"grouping") { clustered = office_blood.attr_str(token.attr(b,"val"),b) == "clustered" }
                     if token.named(b,"lineChart") { chart_kind = "line"; column = false }
                     if token.named(b,"pieChart") { chart_kind = "pie"; column = false }
                     if token.named(b,"barDir") {
@@ -65,8 +77,8 @@ pub fn chart_data(data: [u8], sheets: Vec<office_blood.xlsx.Sheet>) -> str fails
                     }
                     if token.named(b,"ser") { in_series = true; cat_ref = ""; val_ref = ""; name_ref = ""; name = ""; labels = []; values = [] }
                     if in_series {
-                        if token.named(b,"cat") { part = "labels" }
-                        if token.named(b,"val") { part = "values" }
+                        if token.named(b,"cat") || token.named(b,"xVal") { part = "labels" }
+                        if token.named(b,"val") || token.named(b,"yVal") { part = "values" }
                         if token.named(b,"tx") { part = "name" }
                         if token.named(b,"f") && token.kind is .StartTag { in_f = true }
                         if token.named(b,"v") && token.kind is .StartTag { capture = true }
@@ -104,6 +116,16 @@ pub fn chart_data(data: [u8], sheets: Vec<office_blood.xlsx.Sheet>) -> str fails
                             }
                         }
                         if values.is_empty() { continue }
+                        series_count += 1
+                        if column && clustered && labels.len() == values.len() {
+                            if groups.is_empty() { categories = labels.clone() }
+                            groups.push(values.clone())
+                            names.push(name.clone())
+                        }
+                        if chart_kind == "scatter" {
+                            let plot = scatter_plot(labels,values,name,scatter_lines)
+                            if !plot.is_empty() { out.push(plot); continue }
+                        }
                         let peak = 0.0
                         let low = 0.0
                         for v in values {
@@ -142,12 +164,16 @@ pub fn chart_data(data: [u8], sheets: Vec<office_blood.xlsx.Sheet>) -> str fails
             .NeedMore | .Eof => break,
         }
     }
+    if groups.len() > 1 && groups.len() == series_count {
+        let grouped = grouped_columns(categories,groups,names)
+        if !grouped.is_empty() { return grouped }
+    }
     out
 }
 
 fn slide_media(a: zip.Archive, opts: zip.Options, path: str) -> Map<str,str> fails { xml.Error, zip.Error } {
     let out: Map<str,str> = Map.new()
-    let rel = path.replace("ppt/slides/","ppt/slides/_rels/")
+    let rel = path.replace("ppt/slides/","ppt/slides/_rels/").replace("ppt/slideMasters/","ppt/slideMasters/_rels/").replace("ppt/slideLayouts/","ppt/slideLayouts/_rels/")
     rel.push(".rels")
     if a.find(rel) is .None { return out }
     let s = xml.Scanner.new()
@@ -183,7 +209,7 @@ fn percent(n: u64,total: u64) -> f64 {
     std.u64.to_f64(n) * 100.0 / std.u64.to_f64(total)
 }
 
-fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str>, boxes: Map<str,Box>, w: u64, h: u64) -> str fails { xml.Error } {
+fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str>, boxes: Map<str,Box>, theme: Map<str,str>, w: u64, h: u64) -> str fails { xml.Error } {
     let s = xml.Scanner.new()
     s.push(data)
     s.finish()
@@ -197,10 +223,11 @@ fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str
     let group = Viewport { x: 0.0,y: 0.0,w: 0.0,h: 0.0 }
     let child = group
     let transform: str = ""
-    let bg: str = ""
+    let bg = theme.lookup("background") ?? ""
     let in_background = false
     let stops: str = ""
     let in_gradient = false
+    let angle: f64 = 180.0
     let in_group_props = false
     let cx: u64 = 0
     let cy: u64 = 0
@@ -295,6 +322,27 @@ fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str
                         in_group_props = false
                     }
                     continue
+                }
+                if active && in_props && !in_line {
+                    if k is .StartTag && token.named(b,"gradFill") { in_gradient = true; stops = ""; angle = 180.0 }
+                    if in_gradient {
+                        if k is .StartTag | .EmptyTag {
+                            if token.named(b,"lin") { angle = 90.0 + scalar(token.attr(b,"ang"),b)/60000.0 }
+                            if token.named(b,"schemeClr") || token.named(b,"srgbClr") {
+                                let v = office_blood.attr_str(token.attr(b,"val"),b)
+                                let rgb = if token.named(b,"schemeClr") { theme.lookup(v) ?? (colors.lookup(v) ?? "") } else { v.clone() }
+                                if office_blood.docx.rgb(rgb) {
+                                    if !stops.is_empty() { stops.push(",") }
+                                    stops.push("#${rgb}")
+                                }
+                            }
+                        }
+                        if k is .EndTag && token.named(b,"gradFill") {
+                            if stops.contains(",") { fill = "background-image:linear-gradient(${angle}deg,${stops});color:white;" }
+                            in_gradient = false
+                        }
+                        continue
+                    }
                 }
                 let shape = token.named(b,"sp") || token.named(b,"pic") || token.named(b,"graphicFrame")
                 if k is .StartTag | .EmptyTag {
@@ -407,6 +455,7 @@ fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str
                             cy = if title { h / 7 } else { h / 2 }
                         } else { positioned = true }
                         if title { font = "font-size:4cqw;font-weight:bold;" }
+                        if !placeholder.is_empty() { font.push(theme.lookup("font:${placeholder}") ?? "") }
                         if geometry == "ellipse" { fill.push("border-radius:50%;") }
                         if geometry == "roundRect" { fill.push("border-radius:1.5cqw;") }
                         if !fill.is_empty() && align.is_empty() { align = "text-align:center;" }
@@ -454,17 +503,20 @@ pub fn presentation_html(a: zip.Archive, opts: zip.Options, slides: Vec<Slide>) 
         let data = a.bytes(path,opts)?
         let media = slide_media(a,opts,path)?
         let boxes: Map<str,Box> = Map.new()
+        let theme: Map<str,str> = Map.new()
         let layout = related(a,opts,path,"slides","slideLayout")?
         if !layout.is_empty() {
             let master = related(a,opts,layout,"slideLayouts","slideMaster")?
             if !master.is_empty() {
                 let m = a.bytes(master,opts)?
                 inherit_boxes(m.view_of(),mut boxes)?
+                inherit_paint(m.view_of(),slide_media(a,opts,master)?,colors,mut theme,w)?
             }
             let l = a.bytes(layout,opts)?
             inherit_boxes(l.view_of(),mut boxes)?
+            inherit_paint(l.view_of(),slide_media(a,opts,layout)?,colors,mut theme,w)?
         }
-        layouts.push(draw_slide(data.view_of(),slides[i],media,colors,boxes,w,h)?)
+        layouts.push(draw_slide(data.view_of(),slides[i],media,colors,boxes,theme,w,h)?)
     }
     html_pages(slides,layouts)
 }
@@ -555,5 +607,64 @@ test "slide layout, graphics and chart values are preserved in HTML" {
         let inherited = office_blood.read_doc("real.pptx","html")?
         assert inherited.contains("left:7.5%")
         assert inherited.contains("left:5.0%")
+    }
+}
+
+// Resolve inherited paint in master then layout order, scoped to this slide.
+fn inherit_paint(data: [u8], media: Map<str,str>, colors: Map<str,str>, mut theme: Map<str,str>, width: u64) fails { xml.Error } {
+    let scan = xml.Scanner.new()
+    scan.push(data)
+    scan.finish()
+    let bg = false
+    let key: str = ""
+    let defaults = false
+    let first = false
+    loop {
+        match scan.next()? {
+            .Token { token } => {
+                let b = scan.buffer()
+                if token.kind is .StartTag | .EmptyTag {
+                    if token.named(b,"clrMap") {
+                        for name in ["tx1","tx2","bg1","bg2"] {
+                            let slot = office_blood.attr_str(token.attr(b,name),b)
+                            if colors.lookup(slot) is .Some(c) { theme.insert(name.clone(),c) }
+                        }
+                    }
+                    if token.named(b,"bg") { bg = token.kind is .StartTag }
+                    if token.named(b,"ph") {
+                        key = office_blood.attr_str(token.attr(b,"idx"),b)
+                        if key.is_empty() { key = "0" }
+                        first = true
+                    }
+                    if first && token.named(b,"defRPr") {
+                        first = false
+                        defaults = token.kind is .StartTag
+                        let size = office_blood.attr_num(token.attr(b,"sz"),b)
+                        if size > 0 && size <= 400000 { theme.insert("font:${key}","font-size:${percent(size,width)*127.0}cqw;") }
+                    }
+                    if bg && token.named(b,"blip") {
+                        let id = office_blood.attr_str(token.attr(b,"embed"),b)
+                        if media.lookup("url:${id}") is .Some(url) { theme.insert("background","background-image:url(${url});background-size:cover;") }
+                    }
+                    if (bg || defaults) && (token.named(b,"schemeClr") || token.named(b,"srgbClr")) {
+                        let v = office_blood.attr_str(token.attr(b,"val"),b)
+                        let c = if token.named(b,"schemeClr") { theme.lookup(v) ?? (colors.lookup(v) ?? "") } else { v.clone() }
+                        if office_blood.docx.rgb(c) {
+                            if bg { theme.insert("background","background-color:#${c};") }
+                            else {
+                                let prior = theme.lookup("font:${key}") ?? ""
+                                theme.insert("font:${key}","${prior}color:#${c};")
+                            }
+                        }
+                    }
+                }
+                if token.kind is .EndTag {
+                    if token.named(b,"bg") { bg = false }
+                    if token.named(b,"sp") { first = false; key = "" }
+                    if token.named(b,"defRPr") { defaults = false }
+                }
+            },
+            .Eof | .NeedMore => break,
+        }
     }
 }

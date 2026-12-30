@@ -665,6 +665,8 @@ fn fe_func(s: str, pos: u64, rows: Vec<Vec<Cell>>, name: str) -> FOut {
     if name == "IF" { return fe_if(s, pos, rows) }
     let p0 = fe_space(s, pos)
     if fe_char_at(s, p0) == 41 {
+        if name == "PI" { return numeric(3.141592653589793,p0+1) }
+        if name != "SUM" && name != "COUNT" && name != "PRODUCT" { return fe_error("#VALUE!",p0+1) }
         return FOut { val: 0.0, err: "", pos: p0 + 1, vals: [], num_ok: false }
     }
     let vals: Vec<f64> = []
@@ -703,6 +705,7 @@ fn fe_func(s: str, pos: u64, rows: Vec<Vec<Cell>>, name: str) -> FOut {
                 }
             }
             let cnt = vals.len()
+            if extra_math(name,vals,q+1) is .Some(answer) { return answer }
             if name == "SUMSQ" || name == "DEVSQ" || name == "VAR" || name == "STDEV" || name == "VARP" || name == "STDEVP" {
                 let sample = name == "VAR" || name == "STDEV"
                 if name != "SUMSQ" && (cnt == 0 || (sample && cnt < 2)) { return fe_error("#DIV/0!",q) }
@@ -791,19 +794,19 @@ fn fe_func(s: str, pos: u64, rows: Vec<Vec<Cell>>, name: str) -> FOut {
 }
 
 fn fe_term(s: str, pos: u64, rows: Vec<Vec<Cell>>) -> FOut {
-    let left = fe_primary(s, pos, rows)
+    let left = fe_power(s, pos, rows)
     if !left.err.is_empty() { return left }
     let p = left.pos
     while true {
         let q = fe_space(s, p)
         let c = fe_char_at(s, q)
         if c == 42 {
-            let right = fe_primary(s, fe_advance(s, q), rows)
+            let right = fe_power(s, fe_advance(s, q), rows)
             if !right.err.is_empty() { return right }
             left = FOut { val: left.val * right.val, err: "", pos: right.pos, vals: [], num_ok: true }
             p = right.pos
         } else if c == 47 {
-            let right = fe_primary(s, fe_advance(s, q), rows)
+            let right = fe_power(s, fe_advance(s, q), rows)
             if !right.err.is_empty() { return right }
             if right.val == 0.0 {
                 return FOut { val: 0.0, err: "#DIV/0!", pos: right.pos, vals: [], num_ok: false }
@@ -990,14 +993,20 @@ pub fn to_markdown(sheets: Vec<Sheet>) -> str {
 }
 
 fn styled_html(sheets: Vec<Sheet>, styles: BookStyles, rules_by_sheet: Vec<Vec<Rule>>, drawings: Vec<str>) -> str {
+    grid_html(sheets,styles,rules_by_sheet,drawings,[])
+}
+
+fn grid_html(sheets: Vec<Sheet>, styles: BookStyles, rules_by_sheet: Vec<Vec<Rule>>, drawings: Vec<str>, layouts: Vec<GridLayout>) -> str {
     let si: u64 = 0
-    let out: str = "<!DOCTYPE html>\n<html>\n<head>\n<meta charset='utf-8'>\n<title>office-blood</title>\n<style>body{font-family:-apple-system,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;margin:24px;background:#fff;color:#1f2328}h2{font-size:1.2em}table{border-collapse:collapse;margin:8px 0}td,th{border:1px solid #d0d7de;padding:4px 10px}th{background:#f6f8fa}tr:nth-child(even) td{background:#fafbfc}</style>\n</head>\n<body>\n"
+    let out: str = "<!DOCTYPE html>\n<html>\n<head>\n<meta charset='utf-8'>\n<title>office-blood</title>\n<style>body{font-family:-apple-system,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;margin:24px;background:#fff;color:#1f2328}h2{font-size:1.2em}table{border-collapse:collapse;margin:8px 0}td,th{border:1px solid #d0d7de;padding:4px 10px}th{background:#f6f8fa}.sheet-page{overflow:auto}.sheet-page table{margin:0}.sheet-page td,.sheet-page th{border-color:#e6e6e6}table[style]{font:11pt Calibri,Arial,sans-serif;color:#000}table[style] td,table[style] th{padding:1px 2px;height:15pt;box-sizing:border-box;overflow:hidden;white-space:nowrap;vertical-align:bottom}</style>\n</head>\n<body>\n"
     for sh in sheets {
         let checks = rules_by_sheet.get_cloned(si) ?? []
         si += 1
         out.push("<h2>")
         out.push(office_blood.html_esc(sh.name))
-        out.push("</h2>\n<table>\n")
+        out.push("</h2>\n")
+        if si <= layouts.len() { out.push(layouts[si-1].columns) } else { out.push("<table>") }
+        out.push("\n")
         let ri: u64 = 0
         let starts: Map<u64,u64> = Map.new()
         let boxes = merge_index(sh.merges,mut starts)
@@ -1014,7 +1023,8 @@ fn styled_html(sheets: Vec<Sheet>, styles: BookStyles, rules_by_sheet: Vec<Vec<R
                 }
                 active = next
             }
-            out.push("<tr>")
+            let height = if si <= layouts.len() { layouts[si-1].heights.lookup(ri+1) ?? "" } else { "" }
+            out.push("<tr${height}>")
             let first = ri == 0 && styles.xfs.is_empty()
             let ci: u64 = 0
             for c in row {
@@ -1045,6 +1055,7 @@ fn styled_html(sheets: Vec<Sheet>, styles: BookStyles, rules_by_sheet: Vec<Vec<R
         }
         out.push("</table>\n")
         out.push(drawings.get_cloned(si - 1) ?? "")
+        if si <= layouts.len() { out.push("</div></div>") }
     }
     out.push("</body>\n</html>\n")
     out

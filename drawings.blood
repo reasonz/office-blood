@@ -59,7 +59,7 @@ fn drawing_targets(a: zip.Archive,opts: zip.Options,path: str,folder: str) -> Ve
     out
 }
 
-fn drawing_html(a: zip.Archive,opts: zip.Options,path: str,sheets: Vec<Sheet>) -> str fails { xml.Error, zip.Error } {
+fn drawing_html(a: zip.Archive,opts: zip.Options,path: str,sheets: Vec<Sheet>,layout: GridLayout) -> str fails { xml.Error, zip.Error } {
     let out: str = ""
     let targets = drawing_targets(a,opts,path,"worksheets")?
     for item in targets {
@@ -69,11 +69,22 @@ fn drawing_html(a: zip.Archive,opts: zip.Options,path: str,sheets: Vec<Sheet>) -
         }
         if !item.starts_with("/xl/drawings/") { continue }
         let drawings = drawing_targets(a,opts,item[1..],"drawings")?
+        let positions: Map<str,str> = Map.new()
+        if item.ends_with(".xml") {
+            let raw = a.bytes(item[1..],opts)?
+            let links = item.replace("/drawings/","/drawings/_rels/")
+            links.push(".rels")
+            if a.find(links[1..]) is .Some(_) {
+                let rel = a.bytes(links[1..],opts)?
+                chart_positions(raw.view_of(),rel.view_of(),layout,mut positions)?
+            }
+        }
         for target in drawings {
             if target.starts_with("/xl/charts/") && target.ends_with(".xml") {
                 let chart = a.bytes(target[1..],opts)?
                 let html = office_blood.pptx.chart_data(chart.view_of(),sheets)?
-                if !html.is_empty() { out.push("<figure style='max-width:560px;margin:1em 0'>${html}</figure>") }
+                let style = positions.lookup(target) ?? "max-width:560px;margin:1em 0"
+                if !html.is_empty() { out.push("<figure style='${style}'>${html}</figure>") }
             } else if target.starts_with("/xl/media/") {
                 let src = office_blood.media_url(a,opts,"xl",target)?
                 if !src.is_empty() { out.push("<img alt='' style='max-width:100%' src='${src}'>") }
@@ -121,4 +132,69 @@ fn comments_html(data: [u8]) -> str fails { xml.Error } {
         }
     }
     out
+}
+
+// Convert two-cell anchors to CSS pixels using the rendered sheet metrics.
+fn chart_positions(data: [u8],rels: [u8],layout: GridLayout,mut positions: Map<str,str>) fails { xml.Error } {
+    let names: Map<str,str> = Map.new()
+    let links = xml.Scanner.new()
+    links.push(rels)
+    links.finish()
+    loop {
+        match links.next()? {
+            .Token { token } => {
+                let b = links.buffer()
+                if !(token.kind is .StartTag | .EmptyTag) || !token.named(b,"Relationship") { continue }
+                let target = office_blood.attr_str(token.attr(b,"Target"),b)
+                let path = if target.starts_with("../charts/") { "/xl/${target[3..]}" } else { target.clone() }
+                names.insert(office_blood.attr_str(token.attr(b,"Id"),b),path)
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    let s = xml.Scanner.new()
+    s.push(data)
+    s.finish()
+    let side: u64 = 0
+    let field: str = ""
+    let x: Vec<f64> = [0.0,0.0]
+    let y: Vec<f64> = [0.0,0.0]
+    let active = false
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                let b = s.buffer()
+                if token.kind is .StartTag | .EmptyTag {
+                    if token.named(b,"twoCellAnchor") { active = true; x = [0.0,0.0]; y = [0.0,0.0] }
+                    if !active { continue }
+                    if token.named(b,"from") { side = 0 }
+                    if token.named(b,"to") { side = 1 }
+                    for f in ["col","row","colOff","rowOff"] { if token.named(b,f) { field = f.clone() } }
+                    if token.named(b,"chart") {
+                        let path = names.lookup(office_blood.attr_str(token.attr(b,"id"),b)) ?? ""
+                        let w = x[1]-x[0]
+                        let h = y[1]-y[0]
+                        if !path.is_empty() && w > 0.0 && h > 0.0 {
+                            positions.insert(path,"position:absolute;margin:0;background:white;left:${x[0]}px;top:${y[0]}px;width:${w}px;height:${h}px;overflow:hidden")
+                        }
+                    }
+                } else if token.kind is .Text && !field.is_empty() {
+                    let n = std.num.parse_u64(xml.decode(token.content(b))) ?? 0
+                    if field == "col" && n <= 16384 {
+                        for i in 0..n { x[side] += layout.widths.lookup(i+1) ?? layout.default_width }
+                    } else if field == "row" && n <= 1048576 {
+                        y[side] += n.to_f64()*20.0
+                        if !layout.row_sizes.is_empty() {
+                            for i in 0..n { y[side] += (layout.row_sizes.lookup(i+1) ?? 20.0)-20.0 }
+                        }
+                    } else if field == "colOff" { x[side] += n.to_f64()/9525.0 }
+                    else if field == "rowOff" { y[side] += n.to_f64()/9525.0 }
+                } else if token.kind is .EndTag {
+                    field = ""
+                    if token.named(b,"twoCellAnchor") { active = false }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
 }
