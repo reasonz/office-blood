@@ -177,9 +177,10 @@ fn scan(file: str, data: [u8], index: Map<str,str>, mut errors: Vec<str>) -> boo
                         let address = office_blood.attr_str(token.attr_qualified(b,"ref"),b)
                         let bounds = address.split(":")
                         let key = "merge/${std.text.lower(address)}"
-                        if bounds.len() != 2 || !cell_address(bounds[0],0) || !cell_address(bounds[1],0) ||
-                            office_blood.xlsx.ref_row(bounds[0]) > office_blood.xlsx.ref_row(bounds[1]) ||
-                            office_blood.xlsx.ref_col(bounds[0]) > office_blood.xlsx.ref_col(bounds[1]) || seen.contains(key) {
+                        let end = bounds.get_cloned(1) ?? address.clone()
+                        if bounds.len() > 2 || !cell_address(bounds[0],0) || !cell_address(end,0) ||
+                            office_blood.xlsx.ref_row(bounds[0]) > office_blood.xlsx.ref_row(end) ||
+                            office_blood.xlsx.ref_col(bounds[0]) > office_blood.xlsx.ref_col(end) || seen.contains(key) {
                             errors.push("${file} invalid or duplicate merge ${address}")
                         }
                         seen.insert(key,true)
@@ -195,7 +196,7 @@ fn scan(file: str, data: [u8], index: Map<str,str>, mut errors: Vec<str>) -> boo
                             if row_number == 0 || row_number > 1048576 { errors.push("${file} row outside worksheet") }
                         }
                     }
-                    if tag == "x:c" && token.attr_qualified(b,"r") is .Some(attr) {
+                    if tag == "x:c" && !frames.is_empty() && frames[frames.len()-1].tag == "x:row" && token.attr_qualified(b,"r") is .Some(attr) {
                         let address = attr.value(b)
                         if !cell_address(address,row_number) { errors.push("${file} invalid cell address ${address}") }
                         else {
