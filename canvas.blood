@@ -11,6 +11,7 @@ fn palette(data: [u8]) -> Map<str,str> fails { xml.Error } {
         match s.next()? {
             .Token { token } => {
                 let b = s.buffer()
+                if token.kind is .EndTag && token.named(b,"clrScheme") { break }
                 if token.kind is .StartTag {
                     for name in slots { if token.named(b,name) { slot = name.clone() } }
                 }
@@ -476,6 +477,7 @@ fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str
         }
     }
     if !positioned && bg.is_empty() { return "" }
+    if !bg.is_empty() && theme.lookup("tx1") is .Some(ink) { bg.push("color:#${ink};") }
     "<section class='canvas' style='aspect-ratio:${w}/${h};${bg}'>${objects}</section>\n"
 }
 
