@@ -1,5 +1,5 @@
 {
-  "old16": {
+  "prev17": {
     "IllustrativeCases.docx": {
       "html": true,
       "found": 144,
@@ -481,10 +481,166 @@
       "html": true,
       "found": 25,
       "total": 25,
+      "probes": {}
+    },
+    "60316.docx": {
+      "html": true,
+      "found": 27,
+      "total": 27,
+      "probes": {}
+    },
+    "61470.docx": {
+      "html": true,
+      "found": 1,
+      "total": 1,
+      "probes": {}
+    },
+    "Bug51170.docx": {
+      "html": true,
+      "found": 127,
+      "total": 127,
+      "probes": {}
+    },
+    "Bug54771a.docx": {
+      "html": true,
+      "found": 4,
+      "total": 4,
+      "probes": {}
+    },
+    "ComplexNumberedLists.docx": {
+      "html": true,
+      "found": 14,
+      "total": 14,
+      "probes": {}
+    },
+    "DiffFirstPageHeadFoot.docx": {
+      "html": true,
+      "found": 18,
+      "total": 18,
+      "probes": {}
+    },
+    "Styles.docx": {
+      "html": true,
+      "found": 4,
+      "total": 4,
+      "probes": {}
+    },
+    "TestDocument.docx": {
+      "html": true,
+      "found": 13,
+      "total": 13,
+      "probes": {}
+    },
+    "ThreeColHeadFoot.docx": {
+      "html": true,
+      "found": 16,
+      "total": 16,
+      "probes": {}
+    },
+    "WithTabs.docx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
+      "probes": {}
+    },
+    "bug-paragraph-alignment.docx": {
+      "html": true,
+      "found": 2,
+      "total": 2,
+      "probes": {}
+    },
+    "issue_51265_1.docx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
+      "probes": {}
+    },
+    "45545_Comment.pptx": {
+      "html": true,
+      "found": 60,
+      "total": 60,
+      "probes": {}
+    },
+    "EmbeddedAudio.pptx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
+      "probes": {}
+    },
+    "LIBRE_OFFICE-100610-0.pptx": {
+      "html": true,
+      "found": 28,
+      "total": 28,
+      "probes": {}
+    },
+    "GeneralFormatTests.xlsx": {
+      "html": true,
+      "found": 17,
+      "total": 17,
+      "probes": {}
+    },
+    "RepeatingRowsCols.xlsx": {
+      "html": true,
+      "found": 4,
+      "total": 4,
+      "probes": {}
+    },
+    "WithDrawing.xlsx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
+      "probes": {}
+    },
+    "Bug54771b.docx": {
+      "html": true,
+      "found": 3,
+      "total": 3,
+      "probes": {}
+    },
+    "Bug54849.docx": {
+      "html": true,
+      "found": 19,
+      "total": 19,
+      "probes": {}
+    },
+    "Bug55142.docx": {
+      "html": true,
+      "found": 11,
+      "total": 11,
+      "probes": {}
+    },
+    "MultipleBodyBug.docx": {
+      "html": true,
+      "found": 3,
+      "total": 4,
+      "probes": {}
+    },
+    "bug57031.docx": {
+      "html": true,
+      "found": 279,
+      "total": 279,
+      "probes": {}
+    },
+    "bug59058.docx": {
+      "html": true,
+      "found": 1805,
+      "total": 1805,
+      "probes": {}
+    },
+    "issue_51265_2.docx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
+      "probes": {}
+    },
+    "issue_51265_3.docx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
       "probes": {}
     }
   },
-  "new17": {
+  "new18": {
     "IllustrativeCases.docx": {
       "html": true,
       "found": 144,
@@ -966,6 +1122,162 @@
       "html": true,
       "found": 25,
       "total": 25,
+      "probes": {}
+    },
+    "60316.docx": {
+      "html": true,
+      "found": 27,
+      "total": 27,
+      "probes": {}
+    },
+    "61470.docx": {
+      "html": true,
+      "found": 1,
+      "total": 1,
+      "probes": {}
+    },
+    "Bug51170.docx": {
+      "html": true,
+      "found": 127,
+      "total": 127,
+      "probes": {}
+    },
+    "Bug54771a.docx": {
+      "html": true,
+      "found": 4,
+      "total": 4,
+      "probes": {}
+    },
+    "ComplexNumberedLists.docx": {
+      "html": true,
+      "found": 14,
+      "total": 14,
+      "probes": {}
+    },
+    "DiffFirstPageHeadFoot.docx": {
+      "html": true,
+      "found": 18,
+      "total": 18,
+      "probes": {}
+    },
+    "Styles.docx": {
+      "html": true,
+      "found": 4,
+      "total": 4,
+      "probes": {}
+    },
+    "TestDocument.docx": {
+      "html": true,
+      "found": 13,
+      "total": 13,
+      "probes": {}
+    },
+    "ThreeColHeadFoot.docx": {
+      "html": true,
+      "found": 16,
+      "total": 16,
+      "probes": {}
+    },
+    "WithTabs.docx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
+      "probes": {}
+    },
+    "bug-paragraph-alignment.docx": {
+      "html": true,
+      "found": 2,
+      "total": 2,
+      "probes": {}
+    },
+    "issue_51265_1.docx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
+      "probes": {}
+    },
+    "45545_Comment.pptx": {
+      "html": true,
+      "found": 60,
+      "total": 60,
+      "probes": {}
+    },
+    "EmbeddedAudio.pptx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
+      "probes": {}
+    },
+    "LIBRE_OFFICE-100610-0.pptx": {
+      "html": true,
+      "found": 28,
+      "total": 28,
+      "probes": {}
+    },
+    "GeneralFormatTests.xlsx": {
+      "html": true,
+      "found": 17,
+      "total": 17,
+      "probes": {}
+    },
+    "RepeatingRowsCols.xlsx": {
+      "html": true,
+      "found": 4,
+      "total": 4,
+      "probes": {}
+    },
+    "WithDrawing.xlsx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
+      "probes": {}
+    },
+    "Bug54771b.docx": {
+      "html": true,
+      "found": 3,
+      "total": 3,
+      "probes": {}
+    },
+    "Bug54849.docx": {
+      "html": true,
+      "found": 19,
+      "total": 19,
+      "probes": {}
+    },
+    "Bug55142.docx": {
+      "html": true,
+      "found": 11,
+      "total": 11,
+      "probes": {}
+    },
+    "MultipleBodyBug.docx": {
+      "html": true,
+      "found": 3,
+      "total": 4,
+      "probes": {}
+    },
+    "bug57031.docx": {
+      "html": true,
+      "found": 279,
+      "total": 279,
+      "probes": {}
+    },
+    "bug59058.docx": {
+      "html": true,
+      "found": 1805,
+      "total": 1805,
+      "probes": {}
+    },
+    "issue_51265_2.docx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
+      "probes": {}
+    },
+    "issue_51265_3.docx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
       "probes": {}
     }
   },
@@ -1451,6 +1763,162 @@
       "html": true,
       "found": 25,
       "total": 25,
+      "probes": {}
+    },
+    "60316.docx": {
+      "html": true,
+      "found": 27,
+      "total": 27,
+      "probes": {}
+    },
+    "61470.docx": {
+      "html": true,
+      "found": 1,
+      "total": 1,
+      "probes": {}
+    },
+    "Bug51170.docx": {
+      "html": true,
+      "found": 125,
+      "total": 127,
+      "probes": {}
+    },
+    "Bug54771a.docx": {
+      "html": true,
+      "found": 3,
+      "total": 4,
+      "probes": {}
+    },
+    "ComplexNumberedLists.docx": {
+      "html": true,
+      "found": 14,
+      "total": 14,
+      "probes": {}
+    },
+    "DiffFirstPageHeadFoot.docx": {
+      "html": true,
+      "found": 18,
+      "total": 18,
+      "probes": {}
+    },
+    "Styles.docx": {
+      "html": true,
+      "found": 4,
+      "total": 4,
+      "probes": {}
+    },
+    "TestDocument.docx": {
+      "html": true,
+      "found": 13,
+      "total": 13,
+      "probes": {}
+    },
+    "ThreeColHeadFoot.docx": {
+      "html": true,
+      "found": 16,
+      "total": 16,
+      "probes": {}
+    },
+    "WithTabs.docx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
+      "probes": {}
+    },
+    "bug-paragraph-alignment.docx": {
+      "html": true,
+      "found": 2,
+      "total": 2,
+      "probes": {}
+    },
+    "issue_51265_1.docx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
+      "probes": {}
+    },
+    "45545_Comment.pptx": {
+      "html": true,
+      "found": 60,
+      "total": 60,
+      "probes": {}
+    },
+    "EmbeddedAudio.pptx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
+      "probes": {}
+    },
+    "LIBRE_OFFICE-100610-0.pptx": {
+      "html": true,
+      "found": 28,
+      "total": 28,
+      "probes": {}
+    },
+    "GeneralFormatTests.xlsx": {
+      "html": true,
+      "found": 17,
+      "total": 17,
+      "probes": {}
+    },
+    "RepeatingRowsCols.xlsx": {
+      "html": true,
+      "found": 4,
+      "total": 4,
+      "probes": {}
+    },
+    "WithDrawing.xlsx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
+      "probes": {}
+    },
+    "Bug54771b.docx": {
+      "html": true,
+      "found": 3,
+      "total": 3,
+      "probes": {}
+    },
+    "Bug54849.docx": {
+      "html": true,
+      "found": 19,
+      "total": 19,
+      "probes": {}
+    },
+    "Bug55142.docx": {
+      "html": true,
+      "found": 11,
+      "total": 11,
+      "probes": {}
+    },
+    "MultipleBodyBug.docx": {
+      "html": true,
+      "found": 2,
+      "total": 4,
+      "probes": {}
+    },
+    "bug57031.docx": {
+      "html": true,
+      "found": 279,
+      "total": 279,
+      "probes": {}
+    },
+    "bug59058.docx": {
+      "html": true,
+      "found": 1801,
+      "total": 1805,
+      "probes": {}
+    },
+    "issue_51265_2.docx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
+      "probes": {}
+    },
+    "issue_51265_3.docx": {
+      "html": true,
+      "found": 0,
+      "total": 0,
       "probes": {}
     }
   }

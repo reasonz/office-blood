@@ -1,0 +1,1022 @@
+{
+  "form_footnotes.docx": {
+    "counts": {
+      "reference": 2,
+      "prev17": 3,
+      "new18": 2,
+      "officecli": 5
+    },
+    "pages": [
+      {
+        "prev17": 24.481,
+        "new18": 21.8,
+        "officecli": 15.686
+      },
+      {
+        "prev17": 26.433,
+        "new18": 21.255,
+        "officecli": 20.647
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      }
+    ]
+  },
+  "copy-slide-demo.pptx": {
+    "counts": {
+      "reference": 1,
+      "prev17": 1,
+      "new18": 1,
+      "officecli": 1
+    },
+    "pages": [
+      {
+        "prev17": 2.892,
+        "new18": 1.359,
+        "officecli": 1.5
+      }
+    ]
+  },
+  "60316.docx": {
+    "counts": {
+      "reference": 1,
+      "prev17": 1,
+      "new18": 1,
+      "officecli": 3
+    },
+    "pages": [
+      {
+        "prev17": 9.723,
+        "new18": 9.173,
+        "officecli": 4.474
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      }
+    ]
+  },
+  "61470.docx": {
+    "counts": {
+      "reference": 1,
+      "prev17": 1,
+      "new18": 1,
+      "officecli": 1
+    },
+    "pages": [
+      {
+        "prev17": 0.094,
+        "new18": 0.094,
+        "officecli": 0.061
+      }
+    ]
+  },
+  "Bug51170.docx": {
+    "counts": {
+      "reference": 7,
+      "prev17": 5,
+      "new18": 6,
+      "officecli": 7
+    },
+    "pages": [
+      {
+        "prev17": 16.369,
+        "new18": 17.531,
+        "officecli": 12.522
+      },
+      {
+        "prev17": 23.206,
+        "new18": 20.582,
+        "officecli": 19.788
+      },
+      {
+        "prev17": 20.11,
+        "new18": 17.497,
+        "officecli": 16.89
+      },
+      {
+        "prev17": 20.537,
+        "new18": 19.714,
+        "officecli": 21.132
+      },
+      {
+        "prev17": 15.232,
+        "new18": 17.428,
+        "officecli": 17.524
+      },
+      {
+        "prev17": null,
+        "new18": 11.486,
+        "officecli": 14.897
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": 4.986
+      }
+    ]
+  },
+  "Bug54771a.docx": {
+    "counts": {
+      "reference": 1,
+      "prev17": 1,
+      "new18": 1,
+      "officecli": 1
+    },
+    "pages": [
+      {
+        "prev17": 2.538,
+        "new18": 2.509,
+        "officecli": 0.984
+      }
+    ]
+  },
+  "ComplexNumberedLists.docx": {
+    "counts": {
+      "reference": 1,
+      "prev17": 1,
+      "new18": 1,
+      "officecli": 1
+    },
+    "pages": [
+      {
+        "prev17": 2.089,
+        "new18": 2.088,
+        "officecli": 1.968
+      }
+    ]
+  },
+  "DiffFirstPageHeadFoot.docx": {
+    "counts": {
+      "reference": 2,
+      "prev17": 1,
+      "new18": 2,
+      "officecli": 2
+    },
+    "pages": [
+      {
+        "prev17": 3.465,
+        "new18": 1.756,
+        "officecli": 1.312
+      },
+      {
+        "prev17": null,
+        "new18": 1.119,
+        "officecli": 1.279
+      }
+    ]
+  },
+  "Styles.docx": {
+    "counts": {
+      "reference": 1,
+      "prev17": 1,
+      "new18": 1,
+      "officecli": 1
+    },
+    "pages": [
+      {
+        "prev17": 0.404,
+        "new18": 0.403,
+        "officecli": 0.337
+      }
+    ]
+  },
+  "TestDocument.docx": {
+    "counts": {
+      "reference": 1,
+      "prev17": 1,
+      "new18": 1,
+      "officecli": 1
+    },
+    "pages": [
+      {
+        "prev17": 1.623,
+        "new18": 1.623,
+        "officecli": 1.052
+      }
+    ]
+  },
+  "ThreeColHeadFoot.docx": {
+    "counts": {
+      "reference": 2,
+      "prev17": 1,
+      "new18": 2,
+      "officecli": 2
+    },
+    "pages": [
+      {
+        "prev17": 2.768,
+        "new18": 1.876,
+        "officecli": 1.31
+      },
+      {
+        "prev17": null,
+        "new18": 1.119,
+        "officecli": 1.279
+      }
+    ]
+  },
+  "WithTabs.docx": {
+    "counts": {
+      "reference": 1,
+      "prev17": 1,
+      "new18": 1,
+      "officecli": 1
+    },
+    "pages": [
+      {
+        "prev17": 0.022,
+        "new18": 0.022,
+        "officecli": 0.025
+      }
+    ]
+  },
+  "bug-paragraph-alignment.docx": {
+    "counts": {
+      "reference": 1,
+      "prev17": 1,
+      "new18": 1,
+      "officecli": 1
+    },
+    "pages": [
+      {
+        "prev17": 10.077,
+        "new18": 10.077,
+        "officecli": 15.765
+      }
+    ]
+  },
+  "issue_51265_1.docx": {
+    "counts": {
+      "reference": 1,
+      "prev17": 1,
+      "new18": 1,
+      "officecli": 1
+    },
+    "pages": [
+      {
+        "prev17": 0.313,
+        "new18": 0.313,
+        "officecli": 0.339
+      }
+    ]
+  },
+  "45545_Comment.pptx": {
+    "counts": {
+      "reference": 11,
+      "prev17": 11,
+      "new18": 11,
+      "officecli": 11
+    },
+    "pages": [
+      {
+        "prev17": 173.731,
+        "new18": 18.053,
+        "officecli": 134.08
+      },
+      {
+        "prev17": 179.424,
+        "new18": 10.395,
+        "officecli": 137.808
+      },
+      {
+        "prev17": 161.62,
+        "new18": 15.791,
+        "officecli": 143.268
+      },
+      {
+        "prev17": 171.094,
+        "new18": 21.332,
+        "officecli": 126.42
+      },
+      {
+        "prev17": 168.773,
+        "new18": 24.659,
+        "officecli": 122.537
+      },
+      {
+        "prev17": 168.778,
+        "new18": 23.568,
+        "officecli": 123.566
+      },
+      {
+        "prev17": 174.598,
+        "new18": 15.987,
+        "officecli": 132.483
+      },
+      {
+        "prev17": 35.403,
+        "new18": 150.513,
+        "officecli": 53.15
+      },
+      {
+        "prev17": 173.568,
+        "new18": 18.943,
+        "officecli": 134.199
+      },
+      {
+        "prev17": 175.431,
+        "new18": 15.54,
+        "officecli": 131.037
+      },
+      {
+        "prev17": 173.742,
+        "new18": 18.038,
+        "officecli": 134.087
+      }
+    ]
+  },
+  "EmbeddedAudio.pptx": {
+    "counts": {
+      "reference": 1,
+      "prev17": 1,
+      "new18": 1,
+      "officecli": 1
+    },
+    "pages": [
+      {
+        "prev17": 1.176,
+        "new18": 1.176,
+        "officecli": 1.404
+      }
+    ]
+  },
+  "LIBRE_OFFICE-100610-0.pptx": {
+    "counts": {
+      "reference": 17,
+      "prev17": 17,
+      "new18": 17,
+      "officecli": 17
+    },
+    "pages": [
+      {
+        "prev17": 5.71,
+        "new18": 5.71,
+        "officecli": 9.276
+      },
+      {
+        "prev17": 33.333,
+        "new18": 33.333,
+        "officecli": 21.788
+      },
+      {
+        "prev17": 4.124,
+        "new18": 4.124,
+        "officecli": 5.689
+      },
+      {
+        "prev17": 34.673,
+        "new18": 34.673,
+        "officecli": 21.105
+      },
+      {
+        "prev17": 2.834,
+        "new18": 2.834,
+        "officecli": 4.103
+      },
+      {
+        "prev17": 32.706,
+        "new18": 32.706,
+        "officecli": 20.236
+      },
+      {
+        "prev17": 2.443,
+        "new18": 2.443,
+        "officecli": 3.182
+      },
+      {
+        "prev17": 34.788,
+        "new18": 34.788,
+        "officecli": 24.952
+      },
+      {
+        "prev17": 2.841,
+        "new18": 2.841,
+        "officecli": 3.82
+      },
+      {
+        "prev17": 31.933,
+        "new18": 31.933,
+        "officecli": 22.054
+      },
+      {
+        "prev17": 2.618,
+        "new18": 2.618,
+        "officecli": 3.768
+      },
+      {
+        "prev17": 0.13,
+        "new18": 0.13,
+        "officecli": 0.367
+      },
+      {
+        "prev17": 0.0,
+        "new18": 0.0,
+        "officecli": 0.18
+      },
+      {
+        "prev17": 0.0,
+        "new18": 0.0,
+        "officecli": 0.18
+      },
+      {
+        "prev17": 0.0,
+        "new18": 0.0,
+        "officecli": 0.18
+      },
+      {
+        "prev17": 0.0,
+        "new18": 0.0,
+        "officecli": 0.18
+      },
+      {
+        "prev17": 0.0,
+        "new18": 0.0,
+        "officecli": 0.18
+      }
+    ]
+  },
+  "GeneralFormatTests.xlsx": {
+    "counts": {
+      "reference": 3,
+      "prev17": 8,
+      "new18": 8,
+      "officecli": 2
+    },
+    "pages": [
+      {
+        "prev17": 2.259,
+        "new18": 2.259,
+        "officecli": 4.384
+      },
+      {
+        "prev17": 17.64,
+        "new18": 17.64,
+        "officecli": 14.246
+      },
+      {
+        "prev17": 8.644,
+        "new18": 8.644,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      }
+    ]
+  },
+  "RepeatingRowsCols.xlsx": {
+    "counts": {
+      "reference": 4,
+      "prev17": 4,
+      "new18": 4,
+      "officecli": 4
+    },
+    "pages": [
+      {
+        "prev17": 0.283,
+        "new18": 0.283,
+        "officecli": 0.641
+      },
+      {
+        "prev17": 0.228,
+        "new18": 0.228,
+        "officecli": 0.501
+      },
+      {
+        "prev17": 0.242,
+        "new18": 0.242,
+        "officecli": 0.547
+      },
+      {
+        "prev17": 0.283,
+        "new18": 0.283,
+        "officecli": 2.094
+      }
+    ]
+  },
+  "WithDrawing.xlsx": {
+    "counts": {
+      "reference": 2,
+      "prev17": 3,
+      "new18": 3,
+      "officecli": 3
+    },
+    "pages": [
+      {
+        "prev17": 11.85,
+        "new18": 11.85,
+        "officecli": 13.541
+      },
+      {
+        "prev17": 1.567,
+        "new18": 1.567,
+        "officecli": 2.177
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      }
+    ]
+  },
+  "Bug54771b.docx": {
+    "counts": {
+      "reference": 1,
+      "prev17": 1,
+      "new18": 1,
+      "officecli": 1
+    },
+    "pages": [
+      {
+        "prev17": 2.687,
+        "new18": 2.691,
+        "officecli": 2.193
+      }
+    ]
+  },
+  "Bug54849.docx": {
+    "counts": {
+      "reference": 1,
+      "prev17": 1,
+      "new18": 1,
+      "officecli": 1
+    },
+    "pages": [
+      {
+        "prev17": 5.258,
+        "new18": 4.763,
+        "officecli": 6.411
+      }
+    ]
+  },
+  "Bug55142.docx": {
+    "counts": {
+      "reference": 1,
+      "prev17": 1,
+      "new18": 1,
+      "officecli": 1
+    },
+    "pages": [
+      {
+        "prev17": 2.693,
+        "new18": 2.693,
+        "officecli": 2.946
+      }
+    ]
+  },
+  "MultipleBodyBug.docx": {
+    "counts": {
+      "reference": 3,
+      "prev17": 1,
+      "new18": 1,
+      "officecli": 1
+    },
+    "pages": [
+      {
+        "prev17": 1.37,
+        "new18": 1.807,
+        "officecli": 0.377
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      }
+    ]
+  },
+  "bug57031.docx": {
+    "counts": {
+      "reference": 14,
+      "prev17": 10,
+      "new18": 13,
+      "officecli": 12
+    },
+    "pages": [
+      {
+        "prev17": 14.621,
+        "new18": 13.992,
+        "officecli": 14.006
+      },
+      {
+        "prev17": 8.346,
+        "new18": 6.903,
+        "officecli": 4.553
+      },
+      {
+        "prev17": 10.796,
+        "new18": 9.349,
+        "officecli": 8.538
+      },
+      {
+        "prev17": 6.611,
+        "new18": 6.087,
+        "officecli": 3.108
+      },
+      {
+        "prev17": 8.566,
+        "new18": 5.086,
+        "officecli": 2.289
+      },
+      {
+        "prev17": 11.962,
+        "new18": 6.668,
+        "officecli": 4.023
+      },
+      {
+        "prev17": 12.56,
+        "new18": 9.765,
+        "officecli": 6.87
+      },
+      {
+        "prev17": 12.9,
+        "new18": 10.541,
+        "officecli": 10.103
+      },
+      {
+        "prev17": 7.442,
+        "new18": 10.005,
+        "officecli": 8.239
+      },
+      {
+        "prev17": 6.229,
+        "new18": 9.812,
+        "officecli": 10.771
+      },
+      {
+        "prev17": null,
+        "new18": 10.316,
+        "officecli": 8.639
+      },
+      {
+        "prev17": null,
+        "new18": 8.372,
+        "officecli": 8.801
+      },
+      {
+        "prev17": null,
+        "new18": 4.694,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      }
+    ]
+  },
+  "bug59058.docx": {
+    "counts": {
+      "reference": 52,
+      "prev17": 35,
+      "new18": 47,
+      "officecli": 38
+    },
+    "pages": [
+      {
+        "prev17": 8.132,
+        "new18": 5.231,
+        "officecli": 2.427
+      },
+      {
+        "prev17": 11.335,
+        "new18": 5.726,
+        "officecli": 1.922
+      },
+      {
+        "prev17": 1.895,
+        "new18": 10.625,
+        "officecli": 4.511
+      },
+      {
+        "prev17": 35.66,
+        "new18": 8.854,
+        "officecli": 9.145
+      },
+      {
+        "prev17": 40.168,
+        "new18": 4.529,
+        "officecli": 4.611
+      },
+      {
+        "prev17": 41.306,
+        "new18": 35.121,
+        "officecli": 21.533
+      },
+      {
+        "prev17": 44.664,
+        "new18": 37.756,
+        "officecli": 17.729
+      },
+      {
+        "prev17": 43.748,
+        "new18": 35.142,
+        "officecli": 19.072
+      },
+      {
+        "prev17": 38.647,
+        "new18": 37.919,
+        "officecli": 16.308
+      },
+      {
+        "prev17": 45.812,
+        "new18": 35.987,
+        "officecli": 34.692
+      },
+      {
+        "prev17": 46.854,
+        "new18": 36.635,
+        "officecli": 16.669
+      },
+      {
+        "prev17": 45.874,
+        "new18": 31.087,
+        "officecli": 17.184
+      },
+      {
+        "prev17": 34.666,
+        "new18": 39.527,
+        "officecli": 21.649
+      },
+      {
+        "prev17": 13.912,
+        "new18": 37.496,
+        "officecli": 14.772
+      },
+      {
+        "prev17": 32.342,
+        "new18": 37.254,
+        "officecli": 28.753
+      },
+      {
+        "prev17": 37.093,
+        "new18": 38.868,
+        "officecli": 31.121
+      },
+      {
+        "prev17": 33.402,
+        "new18": 24.958,
+        "officecli": 29.732
+      },
+      {
+        "prev17": 35.577,
+        "new18": 21.333,
+        "officecli": 27.476
+      },
+      {
+        "prev17": 35.346,
+        "new18": 23.386,
+        "officecli": 30.525
+      },
+      {
+        "prev17": 29.634,
+        "new18": 15.167,
+        "officecli": 22.721
+      },
+      {
+        "prev17": 26.465,
+        "new18": 21.355,
+        "officecli": 21.453
+      },
+      {
+        "prev17": 23.02,
+        "new18": 22.521,
+        "officecli": 24.716
+      },
+      {
+        "prev17": 21.365,
+        "new18": 18.276,
+        "officecli": 16.149
+      },
+      {
+        "prev17": 32.382,
+        "new18": 25.69,
+        "officecli": 22.61
+      },
+      {
+        "prev17": 29.481,
+        "new18": 25.404,
+        "officecli": 23.53
+      },
+      {
+        "prev17": 31.328,
+        "new18": 26.145,
+        "officecli": 28.209
+      },
+      {
+        "prev17": 27.322,
+        "new18": 25.311,
+        "officecli": 26.958
+      },
+      {
+        "prev17": 28.712,
+        "new18": 26.043,
+        "officecli": 20.986
+      },
+      {
+        "prev17": 33.116,
+        "new18": 26.186,
+        "officecli": 24.918
+      },
+      {
+        "prev17": 27.809,
+        "new18": 25.141,
+        "officecli": 25.47
+      },
+      {
+        "prev17": 20.884,
+        "new18": 25.782,
+        "officecli": 19.061
+      },
+      {
+        "prev17": 25.63,
+        "new18": 26.633,
+        "officecli": 17.895
+      },
+      {
+        "prev17": 38.295,
+        "new18": 25.615,
+        "officecli": 16.986
+      },
+      {
+        "prev17": 33.902,
+        "new18": 24.34,
+        "officecli": 19.815
+      },
+      {
+        "prev17": 21.219,
+        "new18": 26.636,
+        "officecli": 23.158
+      },
+      {
+        "prev17": null,
+        "new18": 28.756,
+        "officecli": 31.762
+      },
+      {
+        "prev17": null,
+        "new18": 22.23,
+        "officecli": 27.416
+      },
+      {
+        "prev17": null,
+        "new18": 23.194,
+        "officecli": 20.824
+      },
+      {
+        "prev17": null,
+        "new18": 24.578,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": 24.286,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": 14.687,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": 14.509,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": 16.304,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": 25.715,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": 27.891,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": 23.999,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": 3.579,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      }
+    ]
+  },
+  "issue_51265_2.docx": {
+    "counts": {
+      "reference": 1,
+      "prev17": 1,
+      "new18": 1,
+      "officecli": 1
+    },
+    "pages": [
+      {
+        "prev17": 11.577,
+        "new18": 9.016,
+        "officecli": 5.275
+      }
+    ]
+  },
+  "issue_51265_3.docx": {
+    "counts": {
+      "reference": 1,
+      "prev17": 3,
+      "new18": 1,
+      "officecli": 1
+    },
+    "pages": [
+      {
+        "prev17": 88.753,
+        "new18": 24.102,
+        "officecli": 16.188
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      },
+      {
+        "prev17": null,
+        "new18": null,
+        "officecli": null
+      }
+    ]
+  }
+}

@@ -44,6 +44,31 @@
     "native_valid": false,
     "officecli_valid": false
   },
+  "invalid-revision-date": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
+  "duplicate-cell": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": true
+  },
+  "duplicate-row": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": true
+  },
+  "reversed-column-span": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
+  "invalid-merge": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": true
+  },
   "forbidden-sheet-character": {
     "expected_valid": false,
     "native_valid": false,

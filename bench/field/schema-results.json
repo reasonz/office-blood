@@ -29,7 +29,7 @@
   },
   "deep-table-cell.docx": {
     "native": true,
-    "officecli": null
+    "officecli": true
   },
   "NumberingWOverrides.docx": {
     "native": true,
@@ -284,6 +284,110 @@
     "officecli": true
   },
   "simple-monthly-budget.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "60316.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "61470.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "Bug51170.docx": {
+    "native": false,
+    "officecli": false
+  },
+  "Bug54771a.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "ComplexNumberedLists.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "DiffFirstPageHeadFoot.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "Styles.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "TestDocument.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "ThreeColHeadFoot.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "WithTabs.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "bug-paragraph-alignment.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "issue_51265_1.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "45545_Comment.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "EmbeddedAudio.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "LIBRE_OFFICE-100610-0.pptx": {
+    "native": false,
+    "officecli": false
+  },
+  "GeneralFormatTests.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "RepeatingRowsCols.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "WithDrawing.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "Bug54771b.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "Bug54849.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "Bug55142.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "MultipleBodyBug.docx": {
+    "native": false,
+    "officecli": false
+  },
+  "bug57031.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "bug59058.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "issue_51265_2.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "issue_51265_3.docx": {
     "native": true,
     "officecli": true
   }
