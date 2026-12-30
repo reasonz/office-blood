@@ -175,6 +175,10 @@
     "native": false,
     "officecli": false
   },
+  "EmbeddedVideo.pptx": {
+    "native": true,
+    "officecli": true
+  },
   "alterman_security.pptx": {
     "native": true,
     "officecli": true
@@ -211,7 +215,75 @@
     "native": true,
     "officecli": true
   },
-  "EmbeddedVideo.pptx": {
+  "FieldCodes.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "WithGIF.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "checkboxes.docx": {
+    "native": true,
+    "officecli": true
+  },
+  "form_footnotes.docx": {
+    "native": false,
+    "officecli": false
+  },
+  "headerFooter.docx": {
+    "native": false,
+    "officecli": false
+  },
+  "table-alignment.docx": {
+    "native": false,
+    "officecli": false
+  },
+  "chart-texture-bg.pptx": {
+    "native": false,
+    "officecli": false
+  },
+  "copy-slide-demo.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "ececapstonespring2012.pptx": {
+    "native": false,
+    "officecli": false
+  },
+  "layouts.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "minimal-gradient-fill-issue.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "placeholder-layout-color.pptx": {
+    "native": true,
+    "officecli": true
+  },
+  "DataTableCities.xlsx": {
+    "native": false,
+    "officecli": false
+  },
+  "SimpleScatterChart.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "StructuredRefs-lots-with-lookups.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "Tables.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "conditional_formatting_cell_is.xlsx": {
+    "native": true,
+    "officecli": true
+  },
+  "simple-monthly-budget.xlsx": {
     "native": true,
     "officecli": true
   }

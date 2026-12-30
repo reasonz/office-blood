@@ -8,52 +8,58 @@ This is an independent project. It uses [OfficeCLI](https://github.com/iOfficeAI
 
 ## Size, performance and fidelity
 
-**The 0.1.6 source build is 4.87 MB** on macOS arm64 including PDFBlood and native schema tables, compared with 34.03 MB for OfficeCLI 1.0.169 and 1.22 MB for [office-blood 0.1.3](bench/results/README.md). Timings cover Office workloads only. [0.1.4 baseline](bench/results/0.1.4.md)
+**The 0.1.7 source build is 4.95 MB** on macOS arm64 including PDFBlood and native schema tables, compared with 34.03 MB for OfficeCLI 1.0.169 and 1.22 MB for [office-blood 0.1.3](bench/results/README.md). Timings cover Office workloads only. [0.1.4 baseline](bench/results/0.1.4.md)
 
 ### Command latency
 
 Median elapsed time on an Apple M4 running macOS 27.2.1. Each tool ran once on a fresh copy, then 20 times on the same path. Only the latter 20 runs count toward the median. Each call starts a CLI process. OfficeCLI can reuse its resident process.
 
-| Workload | office-blood 0.1.6 | OfficeCLI 1.0.169 | Speedup |
+| Workload | office-blood 0.1.7 | OfficeCLI 1.0.169 | Speedup |
 | --- | ---: | ---: | ---: |
-| DOCX text · 5 paragraphs | 3.98 ms | 137.46 ms | 34.5× |
-| DOCX text · 5,001 paragraphs | 10.75 ms | 165.68 ms | 15.4× |
-| XLSX values · 20,010 cells | 15.45 ms | 160.88 ms | 10.4× |
-| PPTX text · 100 slides | 4.42 ms | 146.70 ms | 33.2× |
-| DOCX to HTML · 5 paragraphs | 4.20 ms | 148.24 ms | 35.3× |
-| Replace first paragraph and save · 5 paragraphs | 11.07 ms | 480.12 ms | 43.4× |
+| DOCX text · 5 paragraphs | 4.23 ms | 141.79 ms | 33.5× |
+| DOCX text · 5,001 paragraphs | 11.55 ms | 169.24 ms | 14.6× |
+| XLSX values · 20,010 cells | 15.30 ms | 160.55 ms | 10.5× |
+| PPTX text · 100 slides | 4.23 ms | 143.08 ms | 33.8× |
+| DOCX to HTML · 5 paragraphs | 5.36 ms | 149.20 ms | 27.8× |
+| Replace first paragraph and save · 5 paragraphs | 11.75 ms | 482.06 ms | 41.0× |
 
 Both tools read the same files. Output conventions differ. The HTML row measures generation only, excluding browser rendering. The edit row includes saving the file. [First-run timings, P95, raw samples and reproduction steps](bench/results/main.md)
 
 ### Output checks
 
-**[54 external fixtures](bench/field)** produced 54 nonempty HTML previews with 0.1.6, 53 with 0.1.5 and 53 with OfficeCLI. On the 53 previews shared by 0.1.6 and OfficeCLI, source text matches were 10,018/10,018 and 9,996/10,018. The three builds passed 27, 21 and 23 of 27 targeted checks respectively. These development checks measure selected text, markup and style features. They do not measure pixel fidelity.
+**First-page visual comparison.** Chrome screenshots were compared with LibreOffice PDF exports for 18 additional public documents. The table shows mean absolute RGB differences after resizing to 256 × 256. Lower is closer to the reference. OfficeCLI produced no HTML for one scatter-chart workbook, leaving 17 paired cases.
 
-0.1.6 adds Word run shading and capitalization, spreadsheet bold, indentation and vertical alignment, and slide baseline offsets and text decorations. A 50,000-row worksheet that exceeded the 45-second timeout in 0.1.5 now renders all 50,000 two-column spans.
+| Format / 格式 | n | 0.1.6 | 0.1.7 | OfficeCLI 1.0.169 |
+| --- | ---: | ---: | ---: | ---: |
+| Word | 6 | 7.79 | 7.46 | 7.04 |
+| Excel | 5 | 13.81 | 11.85 | 13.09 |
+| PowerPoint | 6 | 64.89 | 10.48 | 12.76 |
 
-The formula evaluator adds ROUNDUP, ROUNDDOWN, TRUNC, SIGN, QUOTIENT and scientific notation. In [42 isolated calculations](bench/field/scalar.json) covering 11 functions, all results matched numeric caches from a public workbook. The test substitutes numeric inputs and excludes errors, ranges and nested expressions.
+The PPTX result is strongly influenced by one corrected master background. Word still trails OfficeCLI on this sample. The footnote form and a title slide regressed from 0.1.6. White space can mask omissions. These scores do not measure Microsoft Office fidelity or pagination. [Screenshots, methodology and per-file scores](bench/field)
+
+0.1.7 adds page geometry, floating Word images, worksheet dimensions, chart anchors, inherited slide paint, gradients and grouped columns. Across [72 external files](bench/field/results.json), both office-blood versions produced 72 nonempty previews. OfficeCLI produced 70.
+
+Formula support now includes exponentiation, percentages, trigonometry, logarithms and factorials. [108 isolated numeric calculations](bench/field/scalar.json) covering 29 functions matched cached workbook values. This replay excludes nested expressions, ranges and error results.
 
 - **Text and values.** Both tools matched the source XML on the four read fixtures after removing labels. These included 5,001 Word paragraphs, 20,010 Excel cells and 400 text paragraphs across 100 slides.
 - **Editing and rendering.** Five integration fixtures passed checks for selected features such as merged cells, date and currency formats, cross-sheet references, images and chart data. Edits preserved the contents of all unrelated package parts in those files.
 - **Package round trips.** With `dump --parts` and `replay`, all **794 uncompressed entries across 30 files** matched the originals byte for byte. This measures package content preservation, not visual equivalence.
 
-These archived screenshots show version 0.1.3. The same [presentation](bench/integration/review.pptx) rendered in Chrome at 800 × 650 shows one difference. office-blood labels the bars directly. OfficeCLI uses an axis and gridlines.
+The columns below show LibreOffice, office-blood 0.1.6, 0.1.7 and OfficeCLI. This repository fixture is excluded from the external means.
 
-| office-blood | OfficeCLI |
-| --- | --- |
-| ![Slide with labeled bars](bench/previews/review.png) | ![Slide with an axis and gridlines](bench/previews/ref-review.png) |
+![Spreadsheet chart placement comparison](bench/field/visual/dashboard.xlsx.png)
 
-[Word preview](bench/previews/report.png) · [Excel preview](bench/previews/formats.png) · [All comparison fixtures](bench/integration) · [Known limitations](#format-support-and-limits)
+[Word comparison](bench/field/visual/report.docx.png) · [PowerPoint comparison](bench/field/visual/review.pptx.png) · [Known limitations](#format-support-and-limits)
 
 ## Install
 
-| Platform | 0.1.6 |
+| Platform | 0.1.7 |
 | --- | --- |
-| macOS · Apple Silicon | [macOS ARM64](https://github.com/reasonz/office-blood/releases/download/v0.1.6/office-blood-0.1.6-macos-arm64.tar.gz) |
-| Linux · x86-64 | [Linux x64](https://github.com/reasonz/office-blood/releases/download/v0.1.6/office-blood-0.1.6-linux-x64.tar.gz) |
-| Windows · x86-64 | [Windows x64](https://github.com/reasonz/office-blood/releases/download/v0.1.6/office-blood-0.1.6-windows-x64.zip) |
+| macOS · Apple Silicon | [macOS ARM64](https://github.com/reasonz/office-blood/releases/download/v0.1.7/office-blood-0.1.7-macos-arm64.tar.gz) |
+| Linux · x86-64 | [Linux x64](https://github.com/reasonz/office-blood/releases/download/v0.1.7/office-blood-0.1.7-linux-x64.tar.gz) |
+| Windows · x86-64 | [Windows x64](https://github.com/reasonz/office-blood/releases/download/v0.1.7/office-blood-0.1.7-windows-x64.zip) |
 
-Download the archive for your platform, verify it against [SHA256SUMS.txt](https://github.com/reasonz/office-blood/releases/download/v0.1.6/SHA256SUMS.txt) and extract it. From the extracted directory, run `./office-blood --version` or `.\office-blood.exe --version` in Windows PowerShell. The macOS build is not notarized by Apple.
+Download the archive for your platform, verify it against [SHA256SUMS.txt](https://github.com/reasonz/office-blood/releases/download/v0.1.7/SHA256SUMS.txt) and extract it. From the extracted directory, run `./office-blood --version` or `.\office-blood.exe --version` in Windows PowerShell. The macOS build is not notarized by Apple.
 
 ## Build from source
 
@@ -117,7 +123,7 @@ UTF-8 XML is stored as JSON strings and binary data as Base64. Repacking can cha
 
 ### Batch editing, Word review and formula recalculation
 
-These examples use the 0.1.6 source build. Work on copies because edits change the input files.
+These examples use the 0.1.7 source build. Work on copies because edits change the input files.
 
 ~~~sh
 cp real.docx review.docx
@@ -152,7 +158,7 @@ cp real.pptx slides.pptx
 
 `validate` checks package structure. `validate --schema` and MCP `validate_schema` use native Blood code for content order, required attributes, selected types, duplicate IDs and internal relationship targets. Schema data ships in the executable. No .NET, Python or network access is required at runtime. Diagnostics include part paths and byte offsets.
 
-Both tools accepted 3 controls and rejected 14 single-fault files in the [targeted tests](bench/results/schema.json). This does not establish full schema compatibility. Version-specific rules, extensions, facets and application semantics remain incomplete. See [rule provenance and limits](tools/openxml) and [external document comparisons](bench/field). On the external development set, the tools agreed on 44 passes and 9 failures. Only the native tool returned a verdict for the deep table within 45 seconds.
+[Native validation tests](bench/results/schema.json) cover 3 controls and 19 single-fault cases. Both tools accepted all controls. Blood rejected 19 mutations and OfficeCLI rejected 16. On [72 external files](bench/field), both accepted 56 and flagged 15. Only Blood returned a verdict on the deep table within 45 seconds. Version-specific constraints, extensions and application semantics remain incomplete. See [rule provenance and limits](tools/openxml).
 
 ~~~sh
 ./office-blood validate review.docx --schema

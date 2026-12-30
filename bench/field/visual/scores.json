@@ -1,0 +1,103 @@
+{
+  "FieldCodes.docx": {
+    "old16": 0.301,
+    "new17": 0.146,
+    "officecli": 0.124
+  },
+  "WithGIF.docx": {
+    "old16": 6.69,
+    "new17": 3.227,
+    "officecli": 3.251
+  },
+  "checkboxes.docx": {
+    "old16": 2.454,
+    "new17": 2.186,
+    "officecli": 2.582
+  },
+  "form_footnotes.docx": {
+    "old16": 21.326,
+    "new17": 24.481,
+    "officecli": 22.823
+  },
+  "headerFooter.docx": {
+    "old16": 0.668,
+    "new17": 0.661,
+    "officecli": 0.482
+  },
+  "table-alignment.docx": {
+    "old16": 15.275,
+    "new17": 14.043,
+    "officecli": 13.004
+  },
+  "chart-texture-bg.pptx": {
+    "old16": 36.271,
+    "new17": 32.567,
+    "officecli": 44.254
+  },
+  "copy-slide-demo.pptx": {
+    "old16": 2.043,
+    "new17": 2.892,
+    "officecli": 10.771
+  },
+  "ececapstonespring2012.pptx": {
+    "old16": 80.631,
+    "new17": 16.627,
+    "officecli": 3.381
+  },
+  "layouts.pptx": {
+    "old16": 2.037,
+    "new17": 2.037,
+    "officecli": 2.69
+  },
+  "minimal-gradient-fill-issue.pptx": {
+    "old16": 15.973,
+    "new17": 6.535,
+    "officecli": 14.507
+  },
+  "placeholder-layout-color.pptx": {
+    "old16": 252.412,
+    "new17": 2.201,
+    "officecli": 0.962
+  },
+  "DataTableCities.xlsx": {
+    "old16": 12.084,
+    "new17": 11.495,
+    "officecli": 4.664
+  },
+  "SimpleScatterChart.xlsx": null,
+  "StructuredRefs-lots-with-lookups.xlsx": {
+    "old16": 21.342,
+    "new17": 16.385,
+    "officecli": 23.165
+  },
+  "Tables.xlsx": {
+    "old16": 16.839,
+    "new17": 13.546,
+    "officecli": 15.565
+  },
+  "conditional_formatting_cell_is.xlsx": {
+    "old16": 0.779,
+    "new17": 0.491,
+    "officecli": 0.528
+  },
+  "simple-monthly-budget.xlsx": {
+    "old16": 17.995,
+    "new17": 17.313,
+    "officecli": 21.513
+  },
+  "report.docx": {
+    "old16": 4.479,
+    "new17": 2.03,
+    "officecli": 3.295
+  },
+  "dashboard.xlsx": {
+    "old16": 11.066,
+    "new17": 4.314,
+    "officecli": 7.623
+  },
+  "review.pptx": {
+    "old16": 7.576,
+    "new17": 7.308,
+    "officecli": 4.457
+  }
+}

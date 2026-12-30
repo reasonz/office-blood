@@ -44,6 +44,26 @@
     "native_valid": false,
     "officecli_valid": false
   },
+  "forbidden-sheet-character": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
+  "long-sheet-name": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": false
+  },
+  "no-visible-sheet": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": true
+  },
+  "cell-column-limit": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": true
+  },
   "missing-sheet-name": {
     "expected_valid": false,
     "native_valid": false,
@@ -63,6 +83,11 @@
     "expected_valid": false,
     "native_valid": false,
     "officecli_valid": false
+  },
+  "duplicate-shape-id": {
+    "expected_valid": false,
+    "native_valid": false,
+    "officecli_valid": true
   },
   "missing-shape-id": {
     "expected_valid": false,
