@@ -12,6 +12,8 @@ fn tables() -> Map<str,str> {
 }
 
 fn valid(v: str, kind: str) -> bool {
+    if kind == "64" { return base64_value(v) }
+    if kind == "DT" { return date_time(v) }
     if kind.starts_with("S") {
         let limits = kind[1..].clone().split(":")
         if limits.len() != 2 { return false }
@@ -121,6 +123,8 @@ fn scan(file: str, data: [u8], index: Map<str,str>, mut errors: Vec<str>) -> boo
     let sheet_count: u64 = 0
     let visible_sheet = false
     let row_number: u64 = 0
+    let previous_row: u64 = 0
+    let previous_column: u64 = 0
     let root = false
     let checked = false
     loop {
@@ -164,16 +168,41 @@ fn scan(file: str, data: [u8], index: Map<str,str>, mut errors: Vec<str>) -> boo
                         if seen.contains(key) { errors.push("${file} duplicate sheet name") }
                         seen.insert(key,true)
                     }
+                    if tag == "x:col" {
+                        let start = office_blood.attr_num(token.attr_qualified(b,"min"),b)
+                        let end = office_blood.attr_num(token.attr_qualified(b,"max"),b)
+                        if start == 0 || start > end || end > 16384 { errors.push("${file} invalid column span") }
+                    }
+                    if tag == "x:mergeCell" {
+                        let address = office_blood.attr_str(token.attr_qualified(b,"ref"),b)
+                        let bounds = address.split(":")
+                        let key = "merge/${std.text.lower(address)}"
+                        if bounds.len() != 2 || !cell_address(bounds[0],0) || !cell_address(bounds[1],0) ||
+                            office_blood.xlsx.ref_row(bounds[0]) > office_blood.xlsx.ref_row(bounds[1]) ||
+                            office_blood.xlsx.ref_col(bounds[0]) > office_blood.xlsx.ref_col(bounds[1]) || seen.contains(key) {
+                            errors.push("${file} invalid or duplicate merge ${address}")
+                        }
+                        seen.insert(key,true)
+                    }
+                    if tag == "x:sheetData" { previous_row = 0 }
                     if tag == "x:row" {
+                        previous_column = 0
                         row_number = 0
                         if token.attr_qualified(b,"r") is .Some(attr) {
                             row_number = std.num.parse_u64(attr.value(b)) ?? 0
+                            if row_number <= previous_row { errors.push("${file} duplicate or unordered row ${row_number}") }
+                            previous_row = row_number
                             if row_number == 0 || row_number > 1048576 { errors.push("${file} row outside worksheet") }
                         }
                     }
                     if tag == "x:c" && token.attr_qualified(b,"r") is .Some(attr) {
                         let address = attr.value(b)
                         if !cell_address(address,row_number) { errors.push("${file} invalid cell address ${address}") }
+                        else {
+                            let column = office_blood.xlsx.ref_col(address)+1
+                            if column <= previous_column { errors.push("${file} duplicate or unordered cell ${address}") }
+                            previous_column = column
+                        }
                     }
                     if tag == "x:sheet" || (tag == "p:cNvPr" && file.starts_with("ppt/slides/")) || tag == "p:sldId" || tag == "w:comment" || tag == "v:rect" || tag == "v:shape" {
                         let field = if tag == "x:sheet" { "sheetId" } else { "id" }

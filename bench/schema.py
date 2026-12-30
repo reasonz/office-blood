@@ -44,6 +44,12 @@ with TemporaryDirectory() as tmp:
     check('missing-style-value',d,w,'w:val="Heading1"','')
     check('duplicate-body',d,w,'</w:body>','</w:body><w:body/>')
     check('run-under-body',d,w,'<w:body>','<w:body><w:r/>')
+    check('invalid-revision-date',d,w,'<w:p>', '<w:p><w:ins w:id="45" w:author="A" w:date="2023-02-29T10:15:00Z"/>')
+    sheet='xl/worksheets/sheet1.xml'
+    check('duplicate-cell',excel,sheet,'r="B1"','r="A1"')
+    check('duplicate-row',excel,sheet,'</sheetData>','<row r="1"/></sheetData>')
+    check('reversed-column-span',excel,sheet,'<sheetData>','<cols><col min="4" max="2"/></cols><sheetData>')
+    check('invalid-merge',excel,sheet,'</sheetData>','</sheetData><mergeCells><mergeCell ref="C2:A1"/></mergeCells>')
     x='xl/workbook.xml'
     check('forbidden-sheet-character',excel,x,'name="Sheet1"','name="A/B"')
     check('long-sheet-name',excel,x,'name="Sheet1"','name="'+'A'*32+'"')

@@ -21,7 +21,9 @@ fn meets(cell: Cell, op: str, criterion: str) -> bool {
         if op == "<>" { return lhs != rhs }
         return lhs == rhs
     }
-    let eq = std.text.lower(cell.text) == std.text.lower(criterion)
+    let eq = if criterion.contains("*") || criterion.contains("?") || criterion.contains("~") {
+        !cell.number && !cell.text.is_empty() && wildcard(std.text.lower(cell.text),std.text.lower(criterion))
+    } else { std.text.lower(cell.text) == std.text.lower(criterion) }
     if op == "<>" { !eq } else { eq }
 }
 
@@ -43,60 +45,115 @@ fn aggregate_if(s: str, pos: u64, rows: Vec<Vec<Cell>>, name: str) -> FOut {
         }
         i = fe_advance(s,i)
     }
-    if i >= s.len() || args.len() < 2 || args.len() > 3 || (args.len() == 3 && name == "COUNTIF") { return fe_error("#VALUE!",i) }
-    let range = args[0].split(":")
-    let values = (args.get_cloned(2) ?? args[0].clone()).split(":")
-    if range.len() > 2 || values.len() > 2 || range.is_empty() || values.is_empty() { return fe_error("#REF!",i) }
-    for a in range { if !point(a) { return fe_error("#REF!",i) } }
-    for a in values { if !point(a) { return fe_error("#REF!",i) } }
-    let r = ref_row(range[0])
-    let c = ref_col(range[0])
-    let last = range[range.len()-1]
-    let bottom = ref_row(last)
-    let right = ref_col(last)
-    let y = ref_row(values[0])
-    let x = ref_col(values[0])
-    if bottom < r || right < c || bottom >= rows.len() || y+bottom-r >= rows.len() || (bottom-r+1)*(right-c+1) > 10000000 { return fe_error("#REF!",i) }
-    let criterion = args[1].clone()
-    if criterion.len() >= 2 && criterion.starts_with("\"") && criterion.ends_with("\"") {
-        criterion = criterion[1..criterion.len()-1].clone()
-    } else if point(criterion) {
-        let row = ref_row(criterion)
-        let col = ref_col(criterion)
-        if row >= rows.len() || col >= rows[row].len() { return fe_error("#REF!",i) }
-        let dep = fe_dependency(rows[row][col])
-        if !dep.is_empty() { return fe_error(dep,i) }
-        criterion = rows[row][col].text.clone()
-    } else if fe_parse_num(criterion) is .None { return fe_error("#VALUE!",i) }
-    let op: str = "="
-    for prefix in [">=","<=","<>","<",">","="] {
-        if criterion.starts_with(prefix) {
-            op = prefix.clone()
-            criterion = criterion[prefix.len()..].clone()
-            break
+    if i >= s.len() || quote || args.len() < 2 { return fe_error("#VALUE!",i) }
+    let multi = name.ends_with("IFS")
+    let counting = name == "COUNTIF" || name == "COUNTIFS"
+    let averaging = name == "AVERAGEIF" || name == "AVERAGEIFS"
+    let offset: u64 = if multi && !counting { 1 } else { 0 }
+    if multi {
+        if (args.len()-offset)%2 != 0 || args.len() > 254+offset { return fe_error("#VALUE!",i) }
+    } else if args.len() > 3 || (counting && args.len() > 2) { return fe_error("#VALUE!",i) }
+    let .Some(area) = rect(args[offset]) else { return fe_error("#REF!",i) }
+    let .Some(values) = rect(args[if !multi && args.len() == 3 { 2 } else { 0 }]) else { return fe_error("#REF!",i) }
+    if multi && (area.h != values.h || area.w != values.w) { return fe_error("#VALUE!",i) }
+    if values.r+area.h > rows.len() || area.h*area.w > 10000000 { return fe_error("#REF!",i) }
+    let tests: Vec<Filter> = []
+    let k = offset
+    while k+1 < args.len() {
+        let .Some(range) = rect(args[k]) else { return fe_error("#REF!",i) }
+        if range.h != area.h || range.w != area.w { return fe_error("#VALUE!",i) }
+        if range.r+area.h > rows.len() { return fe_error("#REF!",i) }
+        let criterion = args[k+1].clone()
+        if criterion.len() >= 2 && criterion.starts_with("\"") && criterion.ends_with("\"") {
+            criterion = criterion[1..criterion.len()-1].clone()
+        } else if point(criterion) {
+            let row = ref_row(criterion)
+            let col = ref_col(criterion)
+            if row >= rows.len() || col >= rows[row].len() { return fe_error("#REF!",i) }
+            let dep = fe_dependency(rows[row][col])
+            if !dep.is_empty() { return fe_error(dep,i) }
+            criterion = rows[row][col].text.clone()
+        } else if fe_parse_num(criterion) is .None { return fe_error("#VALUE!",i) }
+        let op: str = "="
+        for prefix in [">=","<=","<>","<",">","="] {
+            if criterion.starts_with(prefix) {
+                op = prefix.clone()
+                criterion = criterion[prefix.len()..].clone()
+                break
+            }
         }
-    }
-    if criterion.contains("*") || criterion.contains("?") || criterion.contains("\"") || (op != "=" && op != "<>" && fe_parse_num(criterion) is .None) {
-        return fe_error("#VALUE!",i)
+        if criterion.contains("\"") || (op != "=" && op != "<>" && fe_parse_num(criterion) is .None) { return fe_error("#VALUE!",i) }
+        tests.push(Filter { box: range, op: op, criterion: criterion })
+        k += 2
     }
     let count: u64 = 0
-    let total = 0.0
-    for a in r..(bottom+1) {
-        for b in c..(right+1) {
-            let cell = rows[a].get_cloned(b) ?? empty()
-            let dep = fe_dependency(cell)
-            if !dep.is_empty() { return fe_error(dep,i) }
-            if !meets(cell,op,criterion) { continue }
-            if name == "COUNTIF" { count += 1; continue }
-            let value = rows[y+a-r].get_cloned(x+b-c) ?? empty()
+    let total: f64 = 0.0
+    for a in 0..area.h {
+        for b in 0..area.w {
+            let matched = true
+            for test_case in tests {
+                let cell = rows[test_case.box.r+a].get_cloned(test_case.box.c+b) ?? empty()
+                let dep = fe_dependency(cell)
+                if !dep.is_empty() { return fe_error(dep,i) }
+                if !meets(cell,test_case.op,test_case.criterion) { matched = false }
+            }
+            if !matched { continue }
+            if counting { count += 1; continue }
+            let value = rows[values.r+a].get_cloned(values.c+b) ?? empty()
             let err = fe_dependency(value)
             if !err.is_empty() { return fe_error(err,i) }
-            if value.number && fe_parse_num(value.text) is .Some(v) { count += 1; total += v }
+            if value.number && fe_parse_num(value.text) is .Some(v) {
+                if name == "MINIFS" {
+                    if count == 0 || v < total { total = v }
+                } else if name == "MAXIFS" {
+                    if count == 0 || v > total { total = v }
+                } else { total += v }
+                count += 1
+            }
         }
     }
-    if name == "AVERAGEIF" && count == 0 { return fe_error("#DIV/0!",i) }
-    let value = if name == "COUNTIF" { count.to_f64() } else if name == "AVERAGEIF" { total/count.to_f64() } else { total }
-    FOut { val: value, err: "", pos: i+1, vals: [], num_ok: true }
+    if averaging && count == 0 { return fe_error("#DIV/0!",i) }
+    numeric(if counting { count.to_f64() } else if averaging { total/count.to_f64() } else { total },i+1)
+}
+
+@derive(Copy)
+struct Rectangle { r: u64, c: u64, w: u64, h: u64 }
+struct Filter { box: Rectangle, op: str, criterion: str }
+
+fn rect(value: str) -> Option<Rectangle> {
+    let ends = value.split(":")
+    if ends.is_empty() || ends.len()>2 { return .None }
+    for part in ends { if !point(part) { return .None } }
+    let r = ref_row(ends[0])
+    let c = ref_col(ends[0])
+    let bottom = ref_row(ends[ends.len()-1])
+    let right = ref_col(ends[ends.len()-1])
+    if bottom < r || right < c { return .None }
+    .Some(Rectangle { r: r, c: c, w: right-c+1, h: bottom-r+1 })
+}
+
+// Iterative glob matcher. A question mark consumes one Unicode scalar.
+fn wildcard(text: str,pattern: str) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    let star: u64 = 0
+    let retry: u64 = 0
+    while i < text.len() {
+        let token = fe_char_at(pattern,j)
+        if token == 42 {
+            j += 1; star = j; retry = i
+            continue
+        }
+        let escaped = token == 126 && j+1 < pattern.len() && (pattern.byte(j+1) == 63 || pattern.byte(j+1) == 42 || pattern.byte(j+1) == 126)
+        if escaped { j += 1; token = fe_char_at(pattern,j) }
+        if j < pattern.len() && ((!escaped && token == 63) || token == fe_char_at(text,i)) {
+            i = fe_advance(text,i); j = fe_advance(pattern,j)
+        } else if star > 0 && retry < text.len() {
+            retry = fe_advance(text,retry); i = retry; j = star
+        } else { return false }
+    }
+    while j < pattern.len() && pattern.byte(j) == 42 { j += 1 }
+    j == pattern.len()
 }
 
 test "conditional aggregation handles explicit rectangular ranges and references" {
@@ -104,4 +161,15 @@ test "conditional aggregation handles explicit rectangular ranges and references
     assert eval_formula("SUMIF(A1:A2,\">10\",B1:B2)",data) == "7"
     assert eval_formula("COUNTIF(A1:A2,A1)",data) == "1"
     assert eval_formula("AVERAGEIF(A1:A2,\">=10\",B1:B2)",data) == "5"
+}
+
+test "multiple filters, Unicode wildcards and mismatched shapes" {
+    let data: Vec<Vec<Cell>> = [[csv_cell("华东"),csv_cell("3")],[csv_cell("华南"),csv_cell("7")],[csv_cell("*"),csv_cell("-1")]]
+    assert eval_formula(r#"SUMIFS(B1:B3,A1:A3,"华*",B1:B3,">4")"#,data) == "7"
+    assert eval_formula(r#"COUNTIFS(A1:A3,"华?",B1:B3,"<8")"#,data) == "2"
+    assert eval_formula(r#"COUNTIF(A1:A3,"~*")"#,data) == "1"
+    assert eval_formula(r#"AVERAGEIFS(B1:B3,A1:A3,"华*")"#,data) == "5"
+    assert eval_formula(r#"MINIFS(B1:B3,A1:A3,"华*")"#,data) == "3"
+    assert eval_formula(r#"MAXIFS(B1:B3,B1:B3,"<0")"#,data) == "-1"
+    assert eval_formula(r#"SUMIFS(B1:B3,A1:A2,"*")"#,data) == "#VALUE!"
 }

@@ -13,6 +13,8 @@ pub struct Run {
 }
 
 pub struct Para {
+    pub layout_css: str = "",
+    pub flow: str = "",
     pub cell_css: str = "",
     pub span: u64,
     pub vertical: str,
@@ -26,6 +28,7 @@ pub struct Para {
 
 /// rows -> cells -> paragraphs inside the cell
 pub struct Table {
+    pub repeat_rows: u64 = 0,
     pub layout: str = "",
     pub grid: str = "",
     pub heights: Vec<u64> = [],
@@ -131,12 +134,18 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
     let cur_cell: Vec<Para> = []
     // paragraph state
     let in_para = false
+    let flow: str = ""
+    let paragraph_css: str = ""
+    let mark_size: u64 = 0
+    let repeat_rows: u64 = 0
+    let cell_border = false
     let cell_css: str = ""
     let table_css: str = ""
     let grid: str = ""
     let grid_width: u64 = 0
     let row_height: u64 = 0
     let row_heights: Vec<u64> = []
+    let row_exception = false
     let table_borders = false
     let align: str = ""
     let cur_style: str = ""
@@ -180,18 +189,22 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                         if kind is .StartTag {
                             tbl_depth += 1
                             if tbl_depth == 1 {
-                                grid_width = 0; grid = ""; table_css = ""; row_heights = []; table_borders = false
+                                repeat_rows = 0; grid_width = 0; grid = ""; table_css = ""; row_heights = []; table_borders = false
                                 cur_rows = []
                                 cur_row = []
                             }
                         }
                     } else if token.named(buf, "tr") {
                         if kind is .StartTag && tbl_depth == 1 { cur_row = []; row_height = 0 }
+                    } else if tbl_depth == 1 && token.named(buf,"tcBorders") { cell_border = kind is .StartTag }
+                    else if tbl_depth == 1 && token.named(buf,"tblHeader") {
+                        if repeat_rows == cur_rows.len() && flag_on(token.attr(buf,"val"),buf) { repeat_rows += 1 }
                     } else if tbl_depth == 1 && token.named(buf,"trHeight") {
                         row_height = office_blood.attr_num(token.attr(buf,"val"),buf)
-                    } else if tbl_depth == 1 && token.named(buf,"tblBorders") {
+                    } else if tbl_depth == 1 && token.named(buf,"tblPrEx") { row_exception = kind is .StartTag }
+                    else if tbl_depth == 1 && !row_exception && token.named(buf,"tblBorders") {
                         table_borders = kind is .StartTag
-                    } else if table_borders && tbl_depth == 1 {
+                    } else if (table_borders || cell_border) && tbl_depth == 1 {
                         for edge in ["top","bottom","left","right","insideH","insideV"] {
                             if !token.named(buf,edge) { continue }
                             let value = office_blood.attr_str(token.attr(buf,"val"),buf)
@@ -204,7 +217,8 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                             let rgb_value = office_blood.attr_str(token.attr(buf,"color"),buf)
                             let ink = if rgb(rgb_value) { rgb_value.clone() } else { "000000" }
                             let prop = if edge == "insideH" { "--row" } else if edge == "insideV" { "--col" } else { "border-${edge}" }
-                            table_css.push("${prop}:${size}pt ${stroke} #${ink};")
+                            if cell_border { cell_css.push("${prop}:${size}pt ${stroke} #${ink};") }
+                            else { table_css.push("${prop}:${size}pt ${stroke} #${ink};") }
                         }
                     } else if token.named(buf, "tc") {
                         if kind is .StartTag && tbl_depth == 1 { cur_cell = []; cell_css = ""; span = 1; vertical = "" }
@@ -259,6 +273,7 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                             if tbl_depth > 0 { cur_cell.push(p) } else { blocks.push(Block.Para { para: p }) }
                         } else {
                             in_para = true
+                            flow = ""; paragraph_css = ""; mark_size = 0
                             align = ""
                             cur_style = ""
                             cur_runs = []
@@ -280,6 +295,36 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                     } else if token.named(buf, "hyperlink") && kind is .StartTag {
                         href = ""
                         if token.attr(buf, "id") is .Some(id) { href = links.lookup(id.value(buf)) ?? "" }
+                    } else if in_para && !in_run && token.named(buf,"pageBreakBefore") {
+                        if flag_on(token.attr(buf,"val"),buf) { flow.push(" data-before") }
+                    } else if in_para && !in_run && token.named(buf,"keepNext") {
+                        if flag_on(token.attr(buf,"val"),buf) { flow.push(" data-keep") }
+                    } else if in_para && !in_run && token.named(buf,"keepLines") {
+                        if flag_on(token.attr(buf,"val"),buf) { flow.push(" data-lines='keep'") }
+                    } else if in_para && !in_run && token.named(buf,"spacing") {
+                        for edge in ["before","after"] {
+                            if token.attr(buf,edge) is .Some(a) {
+                                let n = std.num.parse_u64(a.value(buf)) ?? 99999
+                                let side = if edge == "before" { "top" } else { "bottom" }
+                                if n <= 31680 { paragraph_css.push("margin-${side}:${n.to_f64()/20.0}pt;") }
+                            }
+                        }
+                        let n = office_blood.attr_num(token.attr(buf,"line"),buf)
+                        let rule = office_blood.attr_str(token.attr(buf,"lineRule"),buf)
+                        if n > 0 && n <= 31680 {
+                            if rule == "exact" { paragraph_css.push("line-height:${n.to_f64()/20.0}pt;") }
+                            else if rule == "atLeast" { paragraph_css.push("line-height:max(1.15em,${n.to_f64()/20.0}pt);") }
+                            else { paragraph_css.push("line-height:${n.to_f64()*1.15/240.0};") }
+                        }
+                    } else if in_para && !in_run && token.named(buf,"ind") {
+                        for edge in ["left","right","firstLine","hanging"] {
+                            let n = office_blood.attr_num(token.attr(buf,edge),buf)
+                            if n > 0 && n <= 31680 {
+                                let prop = if edge == "left" || edge == "right" { "margin-${edge}" } else { "text-indent" }
+                                let sign = if edge == "hanging" { "-" } else { "" }
+                                paragraph_css.push("${prop}:${sign}${n.to_f64()/20.0}pt;")
+                            }
+                        }
                     } else if in_para && token.named(buf, "jc") {
                         if token.attr(buf, "val") is .Some(at) {
                             let v = at.value(buf)
@@ -321,6 +366,8 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                             let color = at.value(buf)
                             if rgb(color) { css.push("color:#${color};") }
                         }
+                    } else if in_rpr && !in_run && token.named(buf,"sz") {
+                        mark_size = office_blood.attr_num(token.attr(buf,"val"),buf)
                     } else if in_rpr && token.named(buf, "sz") {
                         if token.attr(buf, "val") is .Some(at) {
                             let size = std.num.parse_u64(at.value(buf)) ?? 0
@@ -357,7 +404,10 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                     } else if token.named(buf, "tab") {
                         if in_run { run_text.push("\t") }
                     } else if token.named(buf, "br") || token.named(buf, "cr") {
-                        if in_run { run_text.push("\n") }
+                        if in_run {
+                            if office_blood.attr_str(token.attr(buf,"type"),buf) == "page" { run_text.push("\u{c}") }
+                            else { run_text.push("\n") }
+                        }
                     } else if in_rpr && token.named(buf, "b") {
                         run_bold = flag_on(token.attr(buf, "val"), buf)
                     } else if in_rpr && token.named(buf, "i") {
@@ -366,13 +416,15 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                 } else if kind is .EndTag {
                     if token.named(buf,"anchor") { anchor = false }
                     if token.named(buf,"posOffset") { offset = false }
+                    if token.named(buf,"tcBorders") { cell_border = false }
+                    if token.named(buf,"tblPrEx") { row_exception = false }
                     if token.named(buf,"tblBorders") { table_borders = false }
                     else if token.named(buf, "tbl") {
                         if tbl_depth > 0 {
                             tbl_depth -= 1
                             if tbl_depth == 0 {
                                 if grid_width > 0 && grid_width <= 100000 { table_css.push("width:${grid_width.to_f64()/20.0}pt;max-width:100%;") }
-                                blocks.push(Block.Table { table: Table { grid: grid.clone(), heights: row_heights.clone(), layout: table_css.clone(), rows: cur_rows.clone() } })
+                                blocks.push(Block.Table { table: Table { repeat_rows: repeat_rows, grid: grid.clone(), heights: row_heights.clone(), layout: table_css.clone(), rows: cur_rows.clone() } })
                             }
                         }
                     } else if token.named(buf, "tr") {
@@ -414,7 +466,10 @@ fn parse_links(xml_bytes: [u8], links: Map<str, str>) -> Vec<Block> fails { xml.
                                     }
                                 }
                             }
-                            let p = Para { cell_css: cell_css.clone(), span: span, vertical: vertical.clone(), align: align.clone(), style: cur_style.clone(), runs: cur_runs.clone(), list: cur_list, label: label, list_level: cur_list_level }
+                            if cur_runs.is_empty() && mark_size > 0 && mark_size <= 3276 {
+                                paragraph_css.push("font-size:${mark_size.to_f64()/2.0}pt;")
+                            }
+                            let p = Para { flow: flow.clone(), layout_css: paragraph_css.clone(), cell_css: cell_css.clone(), span: span, vertical: vertical.clone(), align: align.clone(), style: cur_style.clone(), runs: cur_runs.clone(), list: cur_list, label: label, list_level: cur_list_level }
                             if tbl_depth > 0 { cur_cell.push(p) } else { blocks.push(Block.Para { para: p }) }
                         }
                         in_para = false
@@ -621,7 +676,7 @@ fn html_runs(para: Para) -> str {
         if !r.css.is_empty() { out.push("<span style=\"${office_blood.xml_esc_attr(r.css)}\">") }
         if r.bold { out.push("<b>") }
         if r.italic { out.push("<i>") }
-        out.push(office_blood.html_esc(r.text).replace("\n", "<br>"))
+        out.push(office_blood.html_esc(r.text).replace("\n", "<br>").replace("\u{c}","<span class='word-break'></span>"))
         if r.italic { out.push("</i>") }
         if r.bold { out.push("</b>") }
         if !r.css.is_empty() { out.push("</span>") }
@@ -672,7 +727,10 @@ pub fn to_html(blocks: Vec<Block>) -> str {
                 let tag = html_tag(para.style)
                 out.push("<")
                 out.push(tag)
-                if !para.align.is_empty() { out.push(" style='text-align:${para.align}'") }
+                out.push(para.flow)
+                let layout = para.layout_css.clone()
+                if !para.align.is_empty() { layout.push("text-align:${para.align}") }
+                if !layout.is_empty() { out.push(" style='${layout}'") }
                 out.push(">")
                 out.push(html_runs(para))
                 out.push("</")
@@ -687,8 +745,9 @@ pub fn to_html(blocks: Vec<Block>) -> str {
                 let ri: u64 = 0
                 for row in table.rows {
                     let ht = table.heights.get_cloned(ri) ?? 0
-                    if ht > 0 && ht < 31680 { out.push("<tr style='height:${ht.to_f64()/20.0}pt'>") }
-                    else { out.push("<tr>") }
+                    let marker = if ri < table.repeat_rows { " data-repeat" } else { "" }
+                    if ht > 0 && ht < 31680 { out.push("<tr${marker} style='height:${ht.to_f64()/20.0}pt'>") }
+                    else { out.push("<tr${marker}>") }
                     let tag = if ri == 0 { "th" } else { "td" }
                     let col: u64 = 0
                     for cell in row {
@@ -719,9 +778,11 @@ pub fn to_html(blocks: Vec<Block>) -> str {
                         out.push(">")
                         let cf = true
                         for p in cell {
-                            if !cf { out.push("<br>") }
+                            if !cf && p.layout_css.is_empty() { out.push("<br>") }
                             cf = false
+                            if !p.layout_css.is_empty() { out.push("<div style='${p.layout_css}'>") }
                             out.push(html_runs(p))
+                            if !p.layout_css.is_empty() { out.push("</div>") }
                         }
                         out.push("</")
                         out.push(tag)

@@ -661,7 +661,9 @@ fn fe_if(s: str, pos: u64, rows: Vec<Vec<Cell>>) -> FOut {
 }
 
 fn fe_func(s: str, pos: u64, rows: Vec<Vec<Cell>>, name: str) -> FOut {
-    if name == "COUNTIF" || name == "SUMIF" || name == "AVERAGEIF" { return aggregate_if(s,pos,rows,name) }
+    if name == "COUNTIF" || name == "SUMIF" || name == "AVERAGEIF" ||
+        name == "COUNTIFS" || name == "SUMIFS" || name == "AVERAGEIFS" ||
+        name == "MINIFS" || name == "MAXIFS" { return aggregate_if(s,pos,rows,name) }
     if name == "IF" { return fe_if(s, pos, rows) }
     let p0 = fe_space(s, pos)
     if fe_char_at(s, p0) == 41 {

@@ -1,0 +1,194 @@
+namespace office_blood.docx
+
+// Keep a readable, printable continuous document when scripts are disabled.
+// The script contains no interpolated document data and moves existing nodes.
+const PAGER: str = r##"<script>
+(async function paginate(){
+  await document.fonts.ready;
+  await Promise.all(Array.from(document.images, img => img.decode().catch(()=>{})));
+  const body=document.body, source=Array.from(body.children).filter(e=>e.tagName!=='SCRIPT').map(e=>e.cloneNode(true));
+  const stories=source.filter(e=>e.matches('header,footer'));
+  const notes=new Map(source.filter(e=>e.matches('aside[id^="footnote-"]')).map(e=>[e.id,e]));
+  const blocks=source.filter(e=>!stories.includes(e)&&!notes.has(e.id));
+  // Footnote ids are package identifiers, not visible reference numbers.
+  const numbered=new Map();
+  for(const block of blocks)for(const link of block.querySelectorAll('a[href^="#footnote-"]')){
+    const id=link.getAttribute('href').slice(1);
+    if(!notes.has(id))continue;
+    if(!numbered.has(id))numbered.set(id,numbered.size+1);
+    const label=String(numbered.get(id));
+    const mark=link.querySelector('span');
+    if(mark)mark.textContent=label;
+    notes.get(id).querySelector('sup').textContent=label;
+  }
+  const pages=[], topLevel=document.createElement('div');
+  topLevel.className='paged';
+  document.documentElement.appendChild(topLevel);
+  topLevel.style.cssText='visibility:hidden;position:absolute;top:0;left:0;width:100%';
+  let page, flow, foot, bottom;
+  function make(tag,parent,cls){
+    const e=document.createElement(tag);
+    e.className=cls; parent.appendChild(e); return e;
+  }
+  function nextPage(){
+    page=make('section',topLevel,'word-page');
+    pages.push(page);
+    const n=pages.length, style=getComputedStyle(page);
+    const top=parseFloat(style.paddingTop), base=parseFloat(style.paddingBottom);
+    page.style.setProperty('--text-height',(parseFloat(style.minHeight)-top-base)+'px');
+    page.style.setProperty('--insets',(parseFloat(style.paddingLeft)+parseFloat(style.paddingRight))+'px');
+    for(const kind of ['header','footer']){
+      const story=type=>stories.find(e=>e.localName===kind&&e.dataset.type===type);
+      const item=(n===1&&story('first'))||(n%2===0&&story('even'))||story('default');
+      if(item) page.appendChild(item.cloneNode(true));
+    }
+    flow=make('main',page,'word-flow');
+    foot=make('div',page,'word-notes');
+    foot.style.bottom=base+'px';
+    bottom=page.getBoundingClientRect().top+parseFloat(style.minHeight)-base;
+  }
+  const limit=()=>bottom-foot.getBoundingClientRect().height;
+  function attachNotes(el){
+    for(const link of el.querySelectorAll('a[href^="#footnote-"]')){
+      const note=notes.get(link.getAttribute('href').slice(1));
+      if(note&&!note.isConnected) foot.appendChild(note);
+    }
+  }
+  function detachNotes(el){
+    for(const link of el.querySelectorAll('a[href^="#footnote-"]')){
+      const note=notes.get(link.getAttribute('href').slice(1));
+      if(note&&note.parentNode===foot) note.remove();
+    }
+  }
+  // Find the last text boundary that fits, preserving inline formatting.
+  function splitText(el){
+    if(el.querySelector('table')||el.dataset.lines==='keep') return null;
+    const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+    const r=document.createRange();
+    r.setStart(el,0);
+    let t;
+    while((t=walker.nextNode())){
+      r.setEnd(t,t.length);
+      if(r.getBoundingClientRect().bottom<=limit()+0.5) continue;
+      let a=0,b=t.length;
+      while(a+1<b){
+        const k=(a+b)>>1;
+        r.setEnd(t,k);
+        if(r.getBoundingClientRect().bottom<=limit()+0.5) a=k; else b=k;
+      }
+      if(a&&/[\uD800-\uDBFF]/.test(t.data[a-1])) a--;
+      const word=t.data.lastIndexOf(' ',a-1);
+      if(word>=0&&a-word<32) a=word+1;
+      r.setEnd(t,a);
+      if(!r.toString().trim()&&!r.cloneContents().querySelector('img'))return null;
+      const tail=document.createRange();
+      tail.setStart(t,a); tail.setEnd(el,el.childNodes.length);
+      const rest=el.cloneNode(false);
+      rest.appendChild(tail.extractContents());
+      rest.style.cssText+=';margin-top:0;text-indent:0;break-before:auto';
+      el.style.marginBottom='0';
+      return rest;
+    }
+    return null;
+  }
+  function placeTable(src){
+    const rows=Array.from(src.rows);
+    if(!rows.length){flow.appendChild(src);return}
+    const heads=[];
+    let table,group;
+    function start(repeat){
+      table=src.cloneNode(false);
+      for(const c of src.children)if(c.matches('colgroup,caption'))table.appendChild(c.cloneNode(true));
+      group=table.createTBody();flow.appendChild(table);
+      if(repeat)for(const h of heads)group.appendChild(h.cloneNode(true));
+    }
+    start(false);
+    for(let i=0;i<rows.length;){
+      // Never break through a vertical merge.
+      const batch=[];
+      let stop=i+1;
+      while(i<Math.min(stop,rows.length)){
+        const row=rows[i];
+        for(const cell of row.cells)stop=Math.max(stop,i+cell.rowSpan);
+        batch.push(row);group.appendChild(row);attachNotes(row);i++;
+      }
+      if(table.getBoundingClientRect().bottom>limit()+1 &&
+         (flow.children.length>1||group.rows.length>batch.length+heads.length)){
+        for(const row of batch){detachNotes(row);row.remove()}
+        if(!group.rows.length)table.remove();
+        nextPage();start(true);
+        for(const row of batch){group.appendChild(row);attachNotes(row)}
+      }
+      // A body row can be longer than a page. Continue its cells in
+      // parallel, without replicating the already placed cell contents.
+      if(batch.length===1 && stop===i && !batch[0].hasAttribute('data-repeat')){
+        let row=batch[0];
+        while(row.getBoundingClientRect().bottom>limit()+1){
+          const rest=row.cloneNode(false);
+          rest.style.height='auto';
+          let moved=false;
+          for(const cell of row.cells){
+            const part=splitText(cell);
+            if(part)moved=true;
+            rest.appendChild(part||cell.cloneNode(false));
+          }
+          if(!moved)break;
+          nextPage();start(true);
+          group.appendChild(rest);attachNotes(rest);row=rest;
+        }
+      }
+      for(const row of batch)if(row.hasAttribute('data-repeat')&&heads.length===row.rowIndex)heads.push(row);
+    }
+  }
+  function place(el){
+    if(el.hasAttribute('data-before')&&flow.childElementCount) nextPage();
+    if(el.tagName==='TABLE'){placeTable(el);return}
+    if(el.matches('ol,ul')){
+      let list=el.cloneNode(false);flow.appendChild(list);
+      let index=el.start||1;
+      for(const item of Array.from(el.children)){
+        list.appendChild(item);attachNotes(item);
+        if(item.getBoundingClientRect().bottom>limit()&&(list.children.length>1||flow.children.length>1)){
+          detachNotes(item);item.remove();if(!list.children.length)list.remove();
+          nextPage();list=el.cloneNode(false);if(el.tagName==='OL')list.start=index;
+          flow.appendChild(list);list.appendChild(item);attachNotes(item);
+        }
+        index++;
+      }
+      return;
+    }
+    while(el){
+      flow.appendChild(el);attachNotes(el);
+      const box=el.getBoundingClientRect();
+      const reserve=el.matches('h1,h2,h3,h4,[data-keep]')?parseFloat(getComputedStyle(el).fontSize)*1.5:0;
+      if(box.bottom+reserve<=limit()+1)break;
+      const tail=box.bottom>limit()+1&&el.matches('p')&&!el.querySelector('a[href^="#footnote-"]')?splitText(el):null;
+      if(tail){nextPage();el=tail;continue}
+      if(flow.children.length===1)break;
+      detachNotes(el);el.remove();nextPage();
+    }
+  }
+
+  nextPage();
+  for(const block of blocks){
+    if(block.matches('p,h1,h2,h3,h4,h5,h6')){
+      let mark;
+      while((mark=block.querySelector('.word-break'))){
+        const range=document.createRange();range.setStart(block,0);range.setEndBefore(mark);
+        const first=block.cloneNode(false);first.appendChild(range.extractContents());mark.remove();
+        if(first.textContent||first.querySelector('img,br'))place(first);
+        nextPage();block.removeAttribute('data-before');
+        if(!block.textContent&&!block.querySelector('img,br,.word-break'))break;
+      }
+      if(mark)continue;
+    }
+    place(block);
+  }
+  for(const note of notes.values())if(!note.isConnected)foot.appendChild(note);
+  body.className='paged';
+  body.replaceChildren();
+  while(topLevel.firstChild)body.appendChild(topLevel.firstChild);
+  topLevel.remove();
+  body.dataset.pages=pages.length;
+})().catch(error=>console.error(error));
+</script>"##

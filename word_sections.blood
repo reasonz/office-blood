@@ -1,7 +1,6 @@
 namespace office_blood.docx
 
-// Render each referenced story once. A continuous HTML page does not
-// repeat headers on page boundaries or know which page is odd/even.
+// Stories remain readable in static HTML. Browser pagination places them on pages.
 fn note_html(data: [u8], name: str, refs: Map<str,str>) -> str fails { xml.Error } {
     let s = xml.Scanner.new()
     s.push(data)
@@ -40,6 +39,8 @@ pub fn document_html(a: zip.Archive, opts: zip.Options, blocks: Vec<Block>) -> s
     let rels = "word/_rels/document.xml.rels"
     let paper: str = ""
     let margins: str = ""
+    let print_size: str = "letter"
+    let story_css: str = ""
     let refs: Map<str,str> = Map.new()
     let doc = xml.Scanner.new()
     doc.push(a.bytes("word/document.xml",opts)?)
@@ -53,10 +54,17 @@ pub fn document_html(a: zip.Archive, opts: zip.Options, blocks: Vec<Block>) -> s
                         let width = office_blood.attr_num(token.attr(b,"w"),b)
                         let height = office_blood.attr_num(token.attr(b,"h"),b)
                         if width >= 1440 && width <= 63360 && height >= 1440 && height <= 63360 {
+                            print_size = "${width.to_f64()/20.0}pt ${height.to_f64()/20.0}pt"
                             paper = "width:${width.to_f64()/20.0}pt;min-height:${height.to_f64()/20.0}pt;"
                         }
                     }
                     if token.named(b,"pgMar") && margins.is_empty() {
+                        for story in ["header","footer"] {
+                            if token.attr(b,story) is .Some(v) {
+                                let n = std.num.parse_u64(v.value(b)) ?? 64000
+                                if n <= 31680 { story_css.push("--${story}:${n.to_f64()/20.0}pt;") }
+                            }
+                        }
                         for edge in ["top","right","bottom","left"] {
                             if token.attr(b,edge) is .Some(v) {
                                 let n = std.num.parse_u64(v.value(b)) ?? 64000
@@ -87,8 +95,13 @@ pub fn document_html(a: zip.Archive, opts: zip.Options, blocks: Vec<Block>) -> s
         defaults.push(inherited(map,map.lookup("@paragraph") ?? ""))
     }
     if !paper.is_empty() {
-        page = page.replace("</style>","body{box-sizing:border-box;max-width:100%;${paper}${margins}line-height:1.15;font:11pt/1.15 Calibri,Arial,sans-serif;color:black;${defaults}}p,td,th{position:relative}p{margin:0 0 8pt}h3,h4,h5,h6{margin:0}p:empty{min-height:1.15em;margin:0 0 6pt}td,th{padding:0 5.4pt;box-sizing:border-box;vertical-align:top;border-block:var(--row,1px solid #b8bec6);border-inline:var(--col,1px solid #b8bec6)}th{font-weight:inherit;background:transparent;text-align:inherit}h1,h2{border:0;padding:0}table{margin:0;table-layout:fixed}</style>")
+        if !defaults.contains("font-size:") && defaults.contains("Times New Roman") { defaults.push("font-size:10pt;") }
+        page = page.replace("</style>","body,.paged{box-sizing:border-box;max-width:100%;${paper}${margins}line-height:1.15;font:11pt/1.15 Calibri,Arial,sans-serif;color:black;${defaults}}p,td,th{position:relative}p{margin:0 0 8pt}h3,h4,h5,h6{margin:0}p:empty{min-height:1.15em;margin:0 0 6pt}p:empty[style*='font-size:']{margin:0}td,th{padding:0 5.4pt;box-sizing:border-box;vertical-align:top;border-block:var(--row,1px solid #b8bec6);border-inline:var(--col,1px solid #b8bec6)}th{font-weight:inherit;background:transparent;text-align:inherit}h1,h2{border:0;padding:0}table{margin:0;table-layout:fixed}</style>")
     }
+    if paper.is_empty() { paper = "width:612pt;min-height:792pt;" }
+    if margins.is_empty() { margins = "padding:72pt;" }
+    let pages = "body.paged,.paged{font-family:Calibri,Arial,sans-serif;${defaults}width:auto;max-width:none;margin:0;padding:0;box-shadow:none;background:#eee}.word-page{box-sizing:border-box;position:relative;display:flow-root;background:white;margin:16px auto;box-shadow:0 1px 5px #999;${paper}${margins}${story_css}}.word-page header,.word-page footer,.word-notes{position:absolute;width:calc(100% - var(--insets));font-size:10pt}.word-page header{top:var(--header,36pt)}.word-page footer{bottom:var(--footer,36pt)}.word-page header p,.word-page footer p{margin:0;white-space:pre-wrap}.word-notes:not(:empty){border-top:1px solid;padding-top:3pt;font-size:8pt}.word-flow{display:flow-root;overflow-wrap:anywhere}table td,table th{line-height:1.12}.word-flow img{max-height:var(--text-height);object-fit:contain}tr{break-inside:avoid}.word-break,[data-before]{break-before:page}.word-break{display:block}@page{size:${print_size};margin:0}@media print{body.paged,.paged{background:white}.word-page{margin:0;box-shadow:none;break-after:page}.word-page:last-child{break-after:auto}.paged [data-before]{break-before:auto}}"
+    page = page.replace("</style>","${pages}</style>").replace("</body>","${PAGER}</body>")
     if a.find(rels) is .None { return page }
     let s = xml.Scanner.new()
     s.push(a.bytes(rels,opts)?)
@@ -132,5 +145,5 @@ pub fn document_html(a: zip.Archive, opts: zip.Options, blocks: Vec<Block>) -> s
             .NeedMore | .Eof => break,
         }
     }
-    page.replace("<body>","<body>${headers}").replace("</body>","${notes}${footers}</body>")
+    page.replace("<body>","<body>${headers}").replace("<script>","${notes}${footers}<script>")
 }

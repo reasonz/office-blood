@@ -242,6 +242,7 @@ fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str
     let in_table = false
     let placeholder: str = ""
     let title = false
+    let anchor: str = ""
     let run_style: str = ""
     let align: str = ""
     let font: str = ""
@@ -262,7 +263,7 @@ fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str
                         } else if token.named(b,"tile") { bg.push("background-size:auto;background-repeat:repeat;") }
                         else if token.named(b,"srgbClr") || token.named(b,"schemeClr") {
                             let v = office_blood.attr_str(token.attr(b,"val"),b)
-                            let color = if token.named(b,"schemeClr") { colors.lookup(v) ?? "" } else { v.clone() }
+                            let color = if token.named(b,"schemeClr") { theme.lookup(v) ?? (colors.lookup(v) ?? "") } else { v.clone() }
                             if office_blood.docx.rgb(color) {
                                 if in_gradient {
                                     if !stops.is_empty() { stops.push(",") }
@@ -350,7 +351,7 @@ fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str
                         active = true
                         x = 0.0; y = 0.0; cx = 0; cy = 0; transform = ""
                         content = ""; geometry = ""; fill = ""; font = ""; align = ""
-                        placeholder = ""; run_style = ""; title = false; in_props = false; in_line = false; in_fill = false
+                        placeholder = ""; run_style = ""; anchor = ""; title = false; in_props = false; in_line = false; in_fill = false
                     }
                     if !active { continue }
                     if token.named(b,"tbl") {
@@ -370,6 +371,7 @@ fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str
                         content.push("</table>")
                     }
                     if in_table { continue }
+                    if token.named(b,"bodyPr") { anchor = office_blood.attr_str(token.attr(b,"anchor"),b) }
                     if token.named(b,"ph") {
                         let typ = office_blood.attr_str(token.attr(b,"type"),b)
                         placeholder = office_blood.attr_str(token.attr(b,"idx"),b)
@@ -394,7 +396,7 @@ fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str
                     else if token.named(b,"ln") { in_line = k is .StartTag }
                     else if in_fill && !in_line && (token.named(b,"srgbClr") || token.named(b,"schemeClr")) {
                         let val = office_blood.attr_str(token.attr(b,"val"),b)
-                        let rgb = if token.named(b,"schemeClr") { colors.lookup(val) ?? "" } else { val.clone() }
+                        let rgb = if token.named(b,"schemeClr") { theme.lookup(val) ?? (colors.lookup(val) ?? "") } else { val.clone() }
                         if office_blood.docx.rgb(rgb) {
                             if in_props { fill = "background-color:#${rgb};color:white;" }
                             else { run_style.push("color:#${rgb};") }
@@ -454,7 +456,10 @@ fn draw_slide(data: [u8], slide: Slide, media: Map<str,str>, colors: Map<str,str
                             y = if title { h.to_f64() / 20.0 } else { h.to_f64() / 4.0 }
                             cy = if title { h / 7 } else { h / 2 }
                         } else { positioned = true }
-                        if title { font = "font-size:4cqw;font-weight:bold;" }
+                        if title { font = "font-size:4cqw;" }
+                        if anchor.is_empty() { anchor = theme.lookup("anchor:${placeholder}") ?? "" }
+                        if anchor == "b" { font.push("align-items:end;line-height:1;") }
+                        if anchor == "t" || (anchor.is_empty() && !placeholder.is_empty() && !title) { font.push("align-items:start;line-height:1;") }
                         if !placeholder.is_empty() { font.push(theme.lookup("font:${placeholder}") ?? "") }
                         if geometry == "ellipse" { fill.push("border-radius:50%;") }
                         if geometry == "roundRect" { fill.push("border-radius:1.5cqw;") }
@@ -618,6 +623,29 @@ fn inherit_paint(data: [u8], media: Map<str,str>, colors: Map<str,str>, mut them
     let scan = xml.Scanner.new()
     scan.push(data)
     scan.finish()
+    // A master declares its color map after the background in document order.
+    let mapping = xml.Scanner.new()
+    mapping.push(data)
+    mapping.finish()
+    loop {
+        match mapping.next()? {
+            .Token { token } => {
+                let b = mapping.buffer()
+                if (token.kind is .StartTag | .EmptyTag) && (token.named(b,"clrMap") || token.named(b,"overrideClrMapping")) {
+                    for name in ["tx1","tx2","bg1","bg2"] {
+                        let slot = office_blood.attr_str(token.attr(b,name),b)
+                        if colors.lookup(slot) is .Some(c) { theme.insert(name.clone(),c) }
+                    }
+                    break
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    let stops: str = ""
+    let color: str = ""
+    let gradient = false
+    let angle: f64 = 180.0
     let bg = false
     let key: str = ""
     let defaults = false
@@ -627,17 +655,21 @@ fn inherit_paint(data: [u8], media: Map<str,str>, colors: Map<str,str>, mut them
             .Token { token } => {
                 let b = scan.buffer()
                 if token.kind is .StartTag | .EmptyTag {
-                    if token.named(b,"clrMap") {
-                        for name in ["tx1","tx2","bg1","bg2"] {
-                            let slot = office_blood.attr_str(token.attr(b,name),b)
-                            if colors.lookup(slot) is .Some(c) { theme.insert(name.clone(),c) }
-                        }
+                    if bg && token.named(b,"gradFill") { gradient = true; stops = "" }
+                    if gradient && token.named(b,"lin") { angle = 90.0 + scalar(token.attr(b,"ang"),b)/60000.0 }
+                    if gradient && token.named(b,"shade") && !color.is_empty() {
+                        let n = office_blood.attr_num(token.attr(b,"val"),b)
+                        if n <= 100000 { color = "color-mix(in srgb,${color} ${n.to_f64()/1000.0}%,black)" }
                     }
                     if token.named(b,"bg") { bg = token.kind is .StartTag }
                     if token.named(b,"ph") {
                         key = office_blood.attr_str(token.attr(b,"idx"),b)
                         if key.is_empty() { key = "0" }
                         first = true
+                    }
+                    if !key.is_empty() && token.named(b,"bodyPr") {
+                        let pos = office_blood.attr_str(token.attr(b,"anchor"),b)
+                        if !pos.is_empty() { theme.insert("anchor:${key}",pos) }
                     }
                     if first && token.named(b,"defRPr") {
                         first = false
@@ -653,7 +685,8 @@ fn inherit_paint(data: [u8], media: Map<str,str>, colors: Map<str,str>, mut them
                         let v = office_blood.attr_str(token.attr(b,"val"),b)
                         let c = if token.named(b,"schemeClr") { theme.lookup(v) ?? (colors.lookup(v) ?? "") } else { v.clone() }
                         if office_blood.docx.rgb(c) {
-                            if bg { theme.insert("background","background-color:#${c};") }
+                            if gradient { color = "#${c}" }
+                            else if bg { theme.insert("background","background-color:#${c};") }
                             else {
                                 let prior = theme.lookup("font:${key}") ?? ""
                                 theme.insert("font:${key}","${prior}color:#${c};")
@@ -662,6 +695,14 @@ fn inherit_paint(data: [u8], media: Map<str,str>, colors: Map<str,str>, mut them
                     }
                 }
                 if token.kind is .EndTag {
+                    if gradient && token.named(b,"gs") && !color.is_empty() {
+                        if !stops.is_empty() { stops.push(",") }
+                        stops.push(color); color = ""
+                    }
+                    if gradient && token.named(b,"gradFill") {
+                        gradient = false
+                        if stops.contains(",") { theme.insert("background","background-image:linear-gradient(${angle}deg,${stops});") }
+                    }
                     if token.named(b,"bg") { bg = false }
                     if token.named(b,"sp") { first = false; key = "" }
                     if token.named(b,"defRPr") { defaults = false }

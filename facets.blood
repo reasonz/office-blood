@@ -1,0 +1,84 @@
+namespace office_blood.schema
+
+// Validate the base64Binary alphabet and final quantum without allocating a decoded value.
+fn base64_value(value: str) -> bool {
+    let length: u64 = 0
+    let pad: u64 = 0
+    let last: u64 = 0
+    for ch in value.chars() {
+        let c = ch.to_u64()
+        if c == 32 || c == 9 || c == 10 || c == 13 { continue }
+        length += 1
+        if c == 61 { pad += 1; continue }
+        if pad > 0 { return false }
+        if c >= 65 && c <= 90 { last = c-65 }
+        else if c >= 97 && c <= 122 { last = c-71 }
+        else if c >= 48 && c <= 57 { last = c+4 }
+        else if c == 43 { last = 62 }
+        else if c == 47 { last = 63 }
+        else { return false }
+    }
+    length%4 == 0 && (pad == 0 || (pad == 1 && last%4 == 0) || (pad == 2 && last%16 == 0))
+}
+
+fn bounded_pair(s: str,at: u64) -> u64 {
+    if at+2 > s.len() { return 100 }
+    let a = s.byte(at).to_u64()
+    let b = s.byte(at+1).to_u64()
+    if a < 48 || a > 57 || b < 48 || b > 57 { return 100 }
+    (a-48)*10+(b-48)
+}
+
+// XML Schema dateTime: a calendar date, time, optional fractional seconds
+// and optional UTC or signed offset. Years can be longer than four digits.
+fn date_time(v: str) -> bool {
+    let first: u64 = if v.starts_with("-") { 1 } else { 0 }
+    let i = first
+    let year: u64 = 0
+    let nonzero = false
+    while i < v.len() && v.byte(i) >= 48 && v.byte(i) <= 57 {
+        let d = v.byte(i).to_u64()-48
+        if d > 0 { nonzero = true }
+        year = (year*10+d)%400
+        i += 1
+    }
+    if !nonzero || i-first < 4 || (i-first > 4 && v.byte(first) == 48) || i+15 > v.len() { return false }
+    if v.byte(i) != 45 || v.byte(i+3) != 45 || v.byte(i+6) != 84 || v.byte(i+9) != 58 || v.byte(i+12) != 58 { return false }
+    let month = bounded_pair(v,i+1)
+    let day = bounded_pair(v,i+4)
+    let leap = year%4 == 0 && (year%100 != 0 || year == 0)
+    let max_day: u64 = match month {
+        2 => if leap { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+    let hour = bounded_pair(v,i+7)
+    let minute = bounded_pair(v,i+10)
+    let sec = bounded_pair(v,i+13)
+    if month < 1 || month > 12 || day < 1 || day > max_day || hour > 24 || minute > 59 || sec > 59 { return false }
+    if hour == 24 && minute+sec != 0 { return false }
+    i += 15
+    if i < v.len() && v.byte(i) == 46 {
+        i += 1
+        let start = i
+        while i < v.len() && v.byte(i) >= 48 && v.byte(i) <= 57 {
+            if hour == 24 && v.byte(i) != 48 { return false }
+            i += 1
+        }
+        if start == i { return false }
+    }
+    if i == v.len() || (i+1 == v.len() && v.byte(i)==90) { return true }
+    if i+6 != v.len() || (v.byte(i) != 43 && v.byte(i) != 45) || v.byte(i+3) != 58 { return false }
+    let h = bounded_pair(v,i+1)
+    let m = bounded_pair(v,i+4)
+    m < 60 && (h < 14 || (h == 14 && m == 0))
+}
+
+test "dateTime and base64Binary facets" {
+    assert date_time("2024-02-29T00:00:00.05+08:00")
+    assert !date_time("2023-02-29T00:00:00Z")
+    assert !date_time("2026-01-01T24:01:00")
+    assert !date_time("2026-01-01T12:00:00-14:01")
+    assert base64_value("YQ==") && base64_value("YWJj")
+    assert !base64_value("YQ=Z") && !base64_value("A!")
+}

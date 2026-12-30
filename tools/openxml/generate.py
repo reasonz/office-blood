@@ -102,7 +102,7 @@ for name,t in types.items():
     for a in base.get('Attributes',[])+t.get('Attributes',[]):
         key=a['QName']
         kind=a.get('Type','').replace('Value','')
-        check={'UInt32':'U','UInt16':'H','Byte':'B','Int32':'I','Int64':'L','Boolean':'T','OnOff':'O','Double':'D'}.get(kind,'-')
+        check={'UInt32':'U','UInt16':'H','Byte':'B','Int32':'I','Int64':'L','Boolean':'T','OnOff':'O','Double':'D','DateTime':'DT','Base64Binary':'64','Int16':'I~>-32768~<32767','SByte':'I~>-128~<127'}.get(kind,'-')
         if kind == 'String':
             facets=[v for v in a.get('Validators',[]) if v['Name']=='StringValidator']
             if len(facets)==1 and facets[0].get('IsInitialVersion') and 'UnionId' not in facets[0]:
